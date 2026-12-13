@@ -15,6 +15,7 @@ import {
   MaintenanceOrder,
 } from '../types';
 import { db } from './storage';
+import { supplierPayablesService } from './supplierPayablesService';
 
 const STORAGE_KEY_ITEMS = 'NEXXUS_WMS_ITEMS_V1';
 const STORAGE_KEY_MOVEMENTS = 'NEXXUS_WMS_MOVEMENTS_V1';
@@ -809,6 +810,23 @@ class WarehouseService {
     this.saveItems();
     this.saveMovements();
     this.notify();
+
+    // Regista automaticamente em Contas a Pagar a Fornecedores (Bloco 1)
+    const termsMatch = supplier?.paymentTerms?.match(/\d+/);
+    const termsDays = termsMatch ? Number(termsMatch[0]) : 30;
+    supplierPayablesService
+      .registerPayable({
+        supplierId: payload.supplierId,
+        supplierName,
+        supplierTaxId: supplier?.taxId || '5400000000',
+        invoiceNumber: payload.supplierInvoiceNumber,
+        sourceModule: 'ARMAZEM_WMS',
+        warehouseMovementId: movement.id,
+        totalAmountAoa: totalCostAoa,
+        paymentTermsDays: termsDays,
+        notes: `Entrada WMS ${movementNumber}: ${inQty} ${item.unit} × ${item.name}`,
+      })
+      .catch((err) => console.debug('WMS->Payables sync notice:', err));
 
     return { item, movement };
   }

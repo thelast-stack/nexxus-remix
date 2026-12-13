@@ -452,6 +452,7 @@ export const DEMO_STAFF_PRESET: NexxusUser[] = [
       'gps',
       'frota',
       'manutencao',
+      'armazem',
       'checklist',
       'pneus',
       'combustivel',
@@ -559,7 +560,7 @@ export const DEMO_STAFF_PRESET: NexxusUser[] = [
     department: 'Oficina & Manutenção Pesados',
     avatarInitials: 'MS',
     badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-    allowedModules: ['frota', 'manutencao', 'checklist', 'pneus', 'combustivel'],
+    allowedModules: ['frota', 'manutencao', 'armazem', 'checklist', 'pneus', 'combustivel'],
     allowedViews: ['workbench', 'gps'],
     defaultModule: 'manutencao',
     defaultView: 'workbench',
@@ -1400,13 +1401,48 @@ class EmployeeService {
   public updateEmployee(id: string, updates: Partial<NexxusUser>): NexxusUser {
     const idx = this.employees.findIndex((e) => e.id === id);
     if (idx < 0) throw new Error('Colaborador não encontrado');
-    this.employees[idx] = { ...this.employees[idx], ...updates };
+    const updatedEmp = { ...this.employees[idx], ...updates };
+    this.employees[idx] = updatedEmp;
     this.saveToStorage();
     this.notify();
-    setDoc(doc(dbFirestore, 'employees', id), JSON.parse(JSON.stringify(this.employees[idx])), {
+    setDoc(doc(dbFirestore, 'employees', id), JSON.parse(JSON.stringify(updatedEmp)), {
       merge: true,
     }).catch((e) => console.warn('Erro ao atualizar colaborador no Firestore:', e));
-    return this.employees[idx];
+
+    // Sincronização bidirecional RH -> Operações (A.2): propaga IBAN, banco, salário e carta ao Driver
+    if (updatedEmp.role === 'motorista') {
+      db.getDrivers()
+        .then((drivers) => {
+          const match = drivers.find(
+            (d) =>
+              d.employeeId === updatedEmp.id ||
+              d.id === `drv-${updatedEmp.id}` ||
+              (d.employeeNumber &&
+                d.employeeNumber.toUpperCase() === updatedEmp.employeeNumber?.toUpperCase()) ||
+              d.name.trim().toLowerCase() === updatedEmp.name.trim().toLowerCase()
+          );
+          if (match) {
+            db.saveDriver({
+              ...match,
+              employeeId: updatedEmp.id,
+              employeeNumber: updatedEmp.employeeNumber,
+              name: updatedEmp.name,
+              iban: updatedEmp.iban ?? match.iban,
+              bankName: updatedEmp.bankName ?? match.bankName,
+              baseSalaryEur: updatedEmp.baseSalary ?? match.baseSalaryEur,
+              licenseNumber: updatedEmp.driverDetails?.licenseNumber || match.licenseNumber,
+              tachographCardNumber:
+                updatedEmp.driverDetails?.tachographCardNumber || match.tachographCardNumber,
+              camExpiryDate: updatedEmp.driverDetails?.camExpiryDate || match.camExpiryDate,
+              medicalExamExpiryDate:
+                updatedEmp.medicalExamExpiryDate || match.medicalExamExpiryDate,
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+
+    return updatedEmp;
   }
 
   public updateUser(id: string, updates: Partial<NexxusUser>): NexxusUser {

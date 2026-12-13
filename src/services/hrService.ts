@@ -3,8 +3,9 @@
  * Driver attendance, overtime calculation, meal allowances, and monthly payroll processing
  */
 
-import { Driver, DriverAttendanceRecord, DriverPayrollRecord } from '../types';
+import { Driver, DriverAttendanceRecord, DriverPayrollRecord, NexxusUser } from '../types';
 import { db } from './storage';
+import { employeeService } from './employeeService';
 
 /**
  * Tabela Oficial de IRT Grupo A — Lei n.º 12/23 de Angola (LGT)
@@ -122,8 +123,39 @@ export class HRService {
     return db.getPayrolls();
   }
 
+  /**
+   * Localiza a ficha oficial do colaborador no employeeService para garantir IBAN, Banco e Salário Base reais (A.2)
+   */
+  private resolveEmployeeForDriver(
+    driverId: string,
+    driverName: string,
+    employeeNumber?: string
+  ): NexxusUser | undefined {
+    const employees = employeeService.getAll();
+    const cleanName = (driverName || '').trim().toLowerCase();
+    return employees.find(
+      (e) =>
+        e.id === driverId ||
+        `drv-${e.id}` === driverId ||
+        (employeeNumber && e.employeeNumber?.toUpperCase() === employeeNumber.toUpperCase()) ||
+        (cleanName && e.name.trim().toLowerCase() === cleanName)
+    );
+  }
+
+  private normalizeIbanForBankFile(iban?: string, bankCode: string = '0040', fallbackIdx: number = 0): string {
+    if (iban && iban.trim().length >= 12) {
+      return iban.replace(/[\s.-]/g, '').toUpperCase();
+    }
+    return `AO06${bankCode}0000${String(10000000000 + fallbackIdx).slice(0, 11)}01`;
+  }
+
   public async calculatePayrollForDriver(driver: Driver, month: string): Promise<DriverPayrollRecord> {
-    const baseSalary = driver.baseSalaryEur || 450000.0;
+    const linkedEmp = this.resolveEmployeeForDriver(
+      driver.employeeId || driver.id,
+      driver.name,
+      driver.employeeNumber
+    );
+    const baseSalary = linkedEmp?.baseSalary || driver.baseSalaryEur || 450000.0;
     const mealAllowance = driver.monthlyMealAllowanceEur || 85000.0;
     const isInternational = driver.contractType === 'Internacional TIR' || driver.assignedVehicleId === 'veh-02';
     const diemInternational = isInternational ? 220000.0 : 60000.0;
@@ -161,7 +193,7 @@ export class HRService {
     return {
       id: `pay-${driver.id}-${month.replace(/\s+/g, '-').toLowerCase()}`,
       driverId: driver.id,
-      driverName: driver.name,
+      driverName: linkedEmp?.name || driver.name,
       month,
       baseSalaryEur: baseSalary,
       mealAllowanceEur: mealAllowance,
@@ -173,8 +205,11 @@ export class HRService {
       ecoBonusEur: ecoBonus,
       grossTotalEur: grossTotal,
       socialSecurityTaxEur: socialSecurityTax,
+      inssPatronalAoa: inssPatronal,
       irsWithholdingTaxEur: irsWithholdingTax,
       netTotalEur: netTotal,
+      employeeIban: linkedEmp?.iban || driver.iban,
+      employeeBankName: linkedEmp?.bankName || driver.bankName,
       status: 'PROCESSADO',
       paymentDate: new Date().toISOString().slice(0, 10),
     };
@@ -209,13 +244,22 @@ export class HRService {
 
   public async getHRMetrics() {
     const drivers = await db.getDrivers();
-    const attendance = await db.getAttendance();
     const payrolls = await db.getPayrolls();
 
     const totalDrivers = drivers.length;
     const activeOnRoad = drivers.filter((d) => d.status === 'em_viagem').length;
     const onRestOrLeave = drivers.filter((d) => d.status === 'em_pausa' || d.status === 'bloqueado_horas').length;
     const totalPayrollGross = payrolls.reduce((acc, p) => acc + p.grossTotalEur, 0);
+    const totalInssPatronal = payrolls.reduce(
+      (acc, p) => acc + (p.inssPatronalAoa ?? Math.round((p.baseSalaryEur || 0) * 0.08)),
+      0
+    );
+    const totalPayrollPaid = payrolls
+      .filter((p) => p.status === 'PAGO')
+      .reduce((acc, p) => acc + p.netTotalEur, 0);
+    const totalPayrollPending = payrolls
+      .filter((p) => p.status !== 'PAGO')
+      .reduce((acc, p) => acc + p.netTotalEur, 0);
     const totalOvertimeHours = payrolls.reduce((acc, p) => acc + p.overtimeHours, 0);
 
     return {
@@ -223,44 +267,56 @@ export class HRService {
       activeOnRoad,
       onRestOrLeave,
       totalPayrollGross,
+      totalInssPatronal,
+      totalPayrollPaid,
+      totalPayrollPending,
       totalOvertimeHours,
       averageComplianceScore: Math.round(drivers.reduce((acc, d) => acc + d.safetyScore, 0) / (totalDrivers || 1)),
     };
   }
 
   /**
-   * Gerador de Lote Bancário BAI (Formato PS2 / Código 0040)
+   * Gerador de Lote Bancário BAI (Formato PS2 / Código 0040) usando IBAN real do employeeService (A.2)
    */
   public generateBaiBatch(payrolls: DriverPayrollRecord[]): string {
     const header = `00;BAI;NEXXUS LOGISTICA;5417088921;${new Date().toISOString().slice(0, 10).replace(/-/g, '')};0040\n`;
-    const lines = payrolls.map((p, idx) => {
-      const iban = `AO0600400000${(10000000000 + idx).toString().slice(0, 15)}01`;
-      return `01;${iban};${p.driverName.padEnd(30, ' ')};${p.netTotalEur.toFixed(2)};AOA;SALARIO_${p.month.replace(/\s+/g, '_')}`;
-    }).join('\n');
+    const lines = payrolls
+      .map((p, idx) => {
+        const emp = this.resolveEmployeeForDriver(p.driverId, p.driverName);
+        const iban = this.normalizeIbanForBankFile(p.employeeIban || emp?.iban, '0040', idx);
+        return `01;${iban};${p.driverName.padEnd(30, ' ')};${p.netTotalEur.toFixed(2)};AOA;SALARIO_${p.month.replace(/\s+/g, '_')}`;
+      })
+      .join('\n');
     return header + lines;
   }
 
   /**
-   * Gerador de Lote Bancário BFA (Formato TXT / Código 0006)
+   * Gerador de Lote Bancário BFA (Formato TXT / Código 0006) usando IBAN real do employeeService (A.2)
    */
   public generateBfaBatch(payrolls: DriverPayrollRecord[]): string {
     const header = `H;0006;NEXXUS_TRANSPORTE;AO06000600009876543210101;${payrolls.length}\n`;
-    const lines = payrolls.map((p, idx) => {
-      const iban = `AO0600060000${(20000000000 + idx).toString().slice(0, 15)}01`;
-      return `D;${iban};${p.driverName};${Math.round(p.netTotalEur)};ORDEM_SALARIO`;
-    }).join('\n');
+    const lines = payrolls
+      .map((p, idx) => {
+        const emp = this.resolveEmployeeForDriver(p.driverId, p.driverName);
+        const iban = this.normalizeIbanForBankFile(p.employeeIban || emp?.iban, '0006', idx);
+        return `D;${iban};${p.driverName};${Math.round(p.netTotalEur)};ORDEM_SALARIO`;
+      })
+      .join('\n');
     return header + lines;
   }
 
   /**
-   * Gerador de Lote Bancário BIC / Keve (Formato CSV / Código 0055)
+   * Gerador de Lote Bancário BIC / Atlântico (Formato CSV / Código 0051) usando IBAN real do employeeService (A.2)
    */
   public generateBicBatch(payrolls: DriverPayrollRecord[]): string {
     const header = `IBAN_ORIGEM,IBAN_DESTINO,BENEFICIARIO,VALOR_KWANZAS,DESCRICAO,DATA\n`;
-    const lines = payrolls.map((p, idx) => {
-      const iban = `AO0600550000${(30000000000 + idx).toString().slice(0, 15)}01`;
-      return `AO06005500001122334455601,${iban},"${p.driverName}",${p.netTotalEur},"Vencimento Mensal ${p.month}",${p.paymentDate}`;
-    }).join('\n');
+    const lines = payrolls
+      .map((p, idx) => {
+        const emp = this.resolveEmployeeForDriver(p.driverId, p.driverName);
+        const iban = this.normalizeIbanForBankFile(p.employeeIban || emp?.iban, '0051', idx);
+        return `AO06005100001122334455601,${iban},"${p.driverName}",${p.netTotalEur},"Vencimento Mensal ${p.month}",${p.paymentDate}`;
+      })
+      .join('\n');
     return header + lines;
   }
 }

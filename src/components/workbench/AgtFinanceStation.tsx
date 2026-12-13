@@ -31,6 +31,11 @@ import {
   UserCheck,
   Mail,
   Boxes,
+  Handshake,
+  GitMerge,
+  Banknote,
+  Receipt,
+  Scale,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -46,6 +51,10 @@ import {
   TransportOrder,
   NexxusUser,
   Invoice,
+  SubcontractorPartner,
+  SubcontractorPayable,
+  SupplierPayable,
+  SupplierPaymentInstallment,
 } from '../../types';
 import {
   agtBillingService,
@@ -57,17 +66,36 @@ import {
 import { db } from '../../services/storage';
 import { employeeService } from '../../services/employeeService';
 import { billingService } from '../../services/billingService';
+import { subcontractorService } from '../../services/subcontractorService';
+import { supplierPayablesService } from '../../services/supplierPayablesService';
+import { clientService } from '../../services/clientService';
 import { printElement, downloadDocumentPdf } from '../../utils/printDocument';
 import { formatDateDMY, formatDateTimeDMY } from '../../utils/dateUtils';
 import { SendProformaEmailModal } from '../modals/SendProformaEmailModal';
 import { proformaEmailService } from '../../services/proformaEmailService';
+import { RealLiquidationPanel } from './RealLiquidationPanel';
+
+export type AgtFinanceTab =
+  | 'proformas'
+  | 'overview'
+  | 'issuer'
+  | 'iva_caixa'
+  | 'tesouraria_7d'
+  | 'liquidacao_real'
+  | 'dre_fretes'
+  | 'cmms_custos'
+  | 'subcontratados_b2b'
+  | 'contas_pagar'
+  | 'contingency'
+  | 'saft'
+  | 'preview';
 
 interface AgtFinanceStationProps {
   onRefresh?: () => void;
   onNavigateModule?: (id: string) => void;
   showToast?: (msg: string) => void;
   currentUser?: NexxusUser | null;
-  initialTab?: 'proformas' | 'overview' | 'issuer' | 'iva_caixa' | 'tesouraria_7d' | 'dre_fretes' | 'cmms_custos' | 'contingency' | 'saft' | 'preview';
+  initialTab?: AgtFinanceTab;
   maintenances?: MaintenanceRecord[];
   vehicles?: Vehicle[];
   orders?: TransportOrder[];
@@ -83,18 +111,31 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
   vehicles: propVehicles,
   orders: propOrders,
 }) => {
-  const [activeTab, setActiveTab] = useState<'proformas' | 'overview' | 'issuer' | 'iva_caixa' | 'tesouraria_7d' | 'dre_fretes' | 'cmms_custos' | 'contingency' | 'saft' | 'preview'>(initialTab || 'proformas');
+  const [activeTab, setActiveTab] = useState<AgtFinanceTab>(initialTab || 'proformas');
 
   // Architectural Domain Workspaces (Anti-Tab-Hell)
   type AgtWorkspace = 'operacoes' | 'controladoria' | 'fiscal_contingencia';
 
   const getWorkspaceForTab = (tab: string): AgtWorkspace => {
     if (['proformas', 'issuer', 'overview', 'preview'].includes(tab)) return 'operacoes';
-    if (['dre_fretes', 'cmms_custos', 'tesouraria_7d'].includes(tab)) return 'controladoria';
+    if (
+      [
+        'liquidacao_real',
+        'dre_fretes',
+        'cmms_custos',
+        'tesouraria_7d',
+        'subcontratados_b2b',
+        'contas_pagar',
+      ].includes(tab)
+    ) {
+      return 'controladoria';
+    }
     return 'fiscal_contingencia';
   };
 
-  const [activeWorkspace, setActiveWorkspace] = useState<AgtWorkspace>(() => getWorkspaceForTab(initialTab || 'proformas'));
+  const [activeWorkspace, setActiveWorkspace] = useState<AgtWorkspace>(() =>
+    getWorkspaceForTab(initialTab || 'proformas')
+  );
 
   useEffect(() => {
     if (initialTab) {
@@ -274,6 +315,83 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
   // Filter state
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Opção A: Faturação Agrupada, Mesclagem PAI/FILHAS & Liquidação
+  const [selectedOrderIdsForBilling, setSelectedOrderIdsForBilling] = useState<string[]>([]);
+  const [manualGroupedInvoiceNum, setManualGroupedInvoiceNum] = useState<string>('');
+  const [issuingGrouped, setIssuingGrouped] = useState<boolean>(false);
+  const [selectedInvoiceIdsForMerge, setSelectedInvoiceIdsForMerge] = useState<string[]>([]);
+  const [mergingInvoices, setMergingInvoices] = useState<boolean>(false);
+  const [settlingInvoice, setSettlingInvoice] = useState<AgtInvoice | null>(null);
+  const [settleAmountAoa, setSettleAmountAoa] = useState<number>(0);
+  const [settleBankRef, setSettleBankRef] = useState<string>('');
+  const [settlingSaving, setSettlingSaving] = useState<boolean>(false);
+
+  // Opção A: Tesouraria 7D / 30D / 60D / 90D
+  const [treasuryHorizon, setTreasuryHorizon] = useState<'7d' | '30d' | '60d' | '90d'>('7d');
+
+  // Opção A: Subcontratados Back-to-Back
+  const [subPartners, setSubPartners] = useState<SubcontractorPartner[]>(() =>
+    subcontractorService.getPartners()
+  );
+  const [subPayables, setSubPayables] = useState<SubcontractorPayable[]>(() =>
+    subcontractorService.getPayables()
+  );
+  const [subStatusFilter, setSubStatusFilter] = useState<
+    'ALL' | 'AGUARDANDO_CLIENTE' | 'LIBERADO' | 'PAGO'
+  >('ALL');
+  const [payingSubPayable, setPayingSubPayable] = useState<SubcontractorPayable | null>(null);
+  const [subBankOp, setSubBankOp] = useState<string>('');
+  const [unlockingSubPayable, setUnlockingSubPayable] = useState<SubcontractorPayable | null>(null);
+  const [manualClientInvNum, setManualClientInvNum] = useState<string>('');
+  const [showNewSubPartnerModal, setShowNewSubPartnerModal] = useState<boolean>(false);
+  const [newPartnerForm, setNewPartnerForm] = useState({
+    name: '',
+    taxId: '',
+    contactPhone: '+244 9',
+    bankName: 'BAI — Banco Angolano de Investimentos',
+    iban: '',
+    retentionRatePercent: 6.5,
+  });
+
+  // Opção A: Contas a Pagar Fornecedores (WMS & Oficina)
+  const [supplierPayables, setSupplierPayables] = useState<SupplierPayable[]>(() =>
+    supplierPayablesService.getAll()
+  );
+  const [payingSupplier, setPayingSupplier] = useState<SupplierPayable | null>(null);
+  const [supplierPayAmount, setSupplierPayAmount] = useState<number>(0);
+  const [supplierPayBankOp, setSupplierPayBankOp] = useState<string>('');
+  const [supplierPayMethod, setSupplierPayMethod] =
+    useState<SupplierPaymentInstallment['method']>('TRANSFERENCIA_BAI');
+  const [showNewSupplierModal, setShowNewSupplierModal] = useState<boolean>(false);
+  const [newSupplierForm, setNewSupplierForm] = useState({
+    supplierName: '',
+    supplierTaxId: '',
+    invoiceNumber: '',
+    sourceModule: 'OUTROS' as SupplierPayable['sourceModule'],
+    totalAmountAoa: 500000,
+    paymentTermsDays: 30,
+    notes: '',
+  });
+
+  useEffect(() => {
+    const unsubAgt = agtBillingService.subscribe(() => {
+      setInvoices([...agtBillingService.getInvoices()]);
+      setOfflineQueue([...agtBillingService.getOfflineQueue()]);
+    });
+    const unsubSub = subcontractorService.subscribe(() => {
+      setSubPartners(subcontractorService.getPartners());
+      setSubPayables(subcontractorService.getPayables());
+    });
+    const unsubSup = supplierPayablesService.subscribe(() => {
+      setSupplierPayables(supplierPayablesService.getAll());
+    });
+    return () => {
+      unsubAgt();
+      unsubSub();
+      unsubSup();
+    };
+  }, []);
+
   // Selected customer object
   const currentCustomer = SEED_CUSTOMERS_ANGOLA.find((c) => c.id === selectedCustomerId) || SEED_CUSTOMERS_ANGOLA[0];
   const currentCorridor = ANGOLA_CORRIDORS.find((c) => c.id === selectedCorridorId) || ANGOLA_CORRIDORS[0];
@@ -286,6 +404,119 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
     if (selectedInvoice) {
       const updated = list.find((i) => i.id === selectedInvoice.id);
       if (updated) setSelectedInvoice(updated);
+    }
+  };
+
+  const resolveAgtCustomerForOrder = (ord: TransportOrder): AgtCustomer => {
+    const seedMatch = SEED_CUSTOMERS_ANGOLA.find(
+      (c) => c.taxRegistrationNumber === ord.clientTaxId
+    );
+    if (seedMatch) return seedMatch;
+    const regClient = clientService.getAll().find((c) => c.taxId === ord.clientTaxId);
+    return {
+      id: regClient?.id || `cust-${ord.clientTaxId}`,
+      name: ord.clientName,
+      taxRegistrationNumber: ord.clientTaxId,
+      vatRegime: 'GERAL',
+      isLargeTaxpayer: false,
+      isPublicEntity: false,
+      address: {
+        street: regClient?.address || 'Luanda, Angola',
+        city: regClient?.province || 'Luanda',
+        province: regClient?.province || 'Luanda',
+        country: 'AO',
+      },
+      email: regClient?.email || 'financeiro@cliente.ao',
+      phone: regClient?.phone || '+244 923 000 000',
+    };
+  };
+
+  const handleIssueGroupedInvoice = async () => {
+    const selectedOrders = freightOrders.filter((o) => selectedOrderIdsForBilling.includes(o.id));
+    if (selectedOrders.length === 0) {
+      showToast('Selecione pelo menos 1 serviço por facturar.');
+      return;
+    }
+    const baseTaxId = selectedOrders[0].clientTaxId;
+    if (!selectedOrders.every((o) => o.clientTaxId === baseTaxId)) {
+      showToast('Selecione serviços do mesmo cliente (mesmo NIF) para consolidar na mesma factura.');
+      return;
+    }
+
+    setIssuingGrouped(true);
+    try {
+      const customer = resolveAgtCustomerForOrder(selectedOrders[0]);
+      const created = await agtBillingService.issueGroupedInvoice({
+        orders: selectedOrders,
+        customer,
+        documentType: 'FT',
+        vatCategory: 'NOR',
+        customManualNumber: manualGroupedInvoiceNum.trim() || undefined,
+      });
+      const updatedOrders = await db.getOrders();
+      setFreightOrders(updatedOrders);
+      reloadData();
+      setSelectedOrderIdsForBilling([]);
+      setManualGroupedInvoiceNum('');
+      setSelectedInvoice(created);
+      if (onRefresh) onRefresh();
+      showToast(
+        `✓ Fatura Agrupada ${created.documentNumber} emitida com ${selectedOrders.length} serviço(s)!`
+      );
+    } catch (err: any) {
+      showToast(`Erro na faturação agrupada: ${err.message}`);
+    } finally {
+      setIssuingGrouped(false);
+    }
+  };
+
+  const handleMergeSelectedInvoices = async () => {
+    if (selectedInvoiceIdsForMerge.length < 2) {
+      showToast('Selecione pelo menos 2 faturas independentes do mesmo NIF para mesclar.');
+      return;
+    }
+    setMergingInvoices(true);
+    try {
+      const parent = await agtBillingService.mergeInvoicesAsParent(selectedInvoiceIdsForMerge);
+      reloadData();
+      setSelectedInvoiceIdsForMerge([]);
+      setSelectedInvoice(parent);
+      showToast(`✓ Fatura PAI ${parent.documentNumber} criada por mesclagem com sucesso!`);
+    } catch (err: any) {
+      showToast(`Erro ao mesclar faturas: ${err.message}`);
+    } finally {
+      setMergingInvoices(false);
+    }
+  };
+
+  const handleOpenSettleInvoice = (inv: AgtInvoice) => {
+    const remaining = Math.max(0, inv.finalPayableAoa - (inv.paidAmountAoa || 0));
+    setSettlingInvoice(inv);
+    setSettleAmountAoa(Math.round(remaining));
+    setSettleBankRef(`OP-BAI-${Date.now().toString().slice(-6)}`);
+  };
+
+  const handleConfirmSettleInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settlingInvoice) return;
+    setSettlingSaving(true);
+    try {
+      const res = await agtBillingService.registerInvoicePayment(
+        settlingInvoice.id,
+        Number(settleAmountAoa),
+        settleBankRef
+      );
+      reloadData();
+      setSettlingInvoice(null);
+      showToast(
+        res.unlockedSubcontractors > 0
+          ? `✓ Fatura ${res.invoice.documentNumber} liquidada! ${res.unlockedSubcontractors} pagamento(s) Back-to-Back a subcontratado(s) desbloqueado(s).`
+          : `✓ Recebimento registado na fatura ${res.invoice.documentNumber}.`
+      );
+    } catch (err: any) {
+      showToast(`Erro ao registar liquidação: ${err.message}`);
+    } finally {
+      setSettlingSaving(false);
     }
   };
 
@@ -564,11 +795,11 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
               {
                 id: 'controladoria' as const,
                 title: '2. Controladoria, DRE & Custos',
-                desc: 'DRE Fretes, Custos CMMS Oficina e Tesouraria',
+                desc: 'Liquidação Real, DRE Global, CMMS, B2B e Contas a Pagar',
                 badge: `${cmmsMaintenances.length} OTs CMMS`,
                 badgeColor: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
                 icon: TrendingUp,
-                defaultTab: 'dre_fretes',
+                defaultTab: 'liquidacao_real',
               },
               {
                 id: 'fiscal_contingencia' as const,
@@ -688,6 +919,19 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={() => setActiveTab('liquidacao_real')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition whitespace-nowrap cursor-pointer ${
+                    activeTab === 'liquidacao_real'
+                      ? 'bg-emerald-500 text-slate-950 font-bold shadow-sm'
+                      : 'bg-emerald-950/30 border border-emerald-500/35 text-emerald-300 hover:text-white hover:bg-emerald-900/40'
+                  }`}
+                >
+                  <Scale className="h-3.5 w-3.5" />
+                  <span>Liquidação Real &amp; DRE Global</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActiveTab('dre_fretes')}
                   className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition whitespace-nowrap cursor-pointer ${
                     activeTab === 'dre_fretes'
@@ -696,7 +940,7 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                   }`}
                 >
                   <TrendingUp className="h-3.5 w-3.5" />
-                  <span>DRE de Fretes & Margem/CPK</span>
+                  <span>DRE de Fretes &amp; Margem/CPK</span>
                 </button>
 
                 <button
@@ -722,7 +966,33 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                   }`}
                 >
                   <DollarSign className="h-3.5 w-3.5" />
-                  <span>Tesouraria Preditiva (7 Dias)</span>
+                  <span>Tesouraria Preditiva (7D–90D)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('subcontratados_b2b')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition whitespace-nowrap cursor-pointer ${
+                    activeTab === 'subcontratados_b2b'
+                      ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
+                      : 'bg-[#161A22] border border-[#232936] text-slate-300 hover:text-white hover:bg-[#1E2430]'
+                  }`}
+                >
+                  <Handshake className="h-3.5 w-3.5" />
+                  <span>Subcontratados Back-to-Back ({subPayables.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('contas_pagar')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition whitespace-nowrap cursor-pointer ${
+                    activeTab === 'contas_pagar'
+                      ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
+                      : 'bg-[#161A22] border border-[#232936] text-slate-300 hover:text-white hover:bg-[#1E2430]'
+                  }`}
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  <span>Contas a Pagar Fornecedores ({supplierPayables.length})</span>
                 </button>
               </>
             )}
@@ -1263,11 +1533,11 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveTab('simulador_fluxo')}
+                onClick={() => setActiveTab('iva_caixa')}
                 className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shadow"
               >
                 <Layers className="h-3.5 w-3.5" />
-                <span>Simulador de Fluxo</span>
+                <span>Simulador IVA Caixa</span>
               </button>
               <button
                 type="button"
@@ -1279,6 +1549,102 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
               </button>
             </div>
           </div>
+
+          {/* PAINEL DE SERVIÇOS POR FACTURAR (FATURAÇÃO AGRUPADA AGT) */}
+          {(() => {
+            const unbilledOrders = freightOrders.filter(
+              (o) => o.status !== 'faturado' && !o.isReturnEmpty
+            );
+            return (
+              <div className="rounded-xl border border-sky-500/30 bg-[#121923] p-4 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#222B38] pb-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-sky-400" />
+                      <span>Serviços por Facturar — Faturação Agrupada AGT ({unbilledOrders.length})</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Selecione 1 ou mais viagens do mesmo cliente (mesmo NIF) para consolidar numa única Fatura Fiscal AGT com numeração automática ou manual.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                    <input
+                      type="text"
+                      placeholder="N.º Manual Opcional (ex: FT AGT26/99)"
+                      value={manualGroupedInvoiceNum}
+                      onChange={(e) => setManualGroupedInvoiceNum(e.target.value)}
+                      className="rounded-lg border border-[#26333F] bg-[#0B1119] px-3 py-1.5 text-white text-xs w-64 focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={selectedOrderIdsForBilling.length === 0 || issuingGrouped}
+                      onClick={handleIssueGroupedInvoice}
+                      className={`rounded-lg px-3.5 py-1.5 font-sans font-bold text-xs transition flex items-center gap-1.5 cursor-pointer ${
+                        selectedOrderIdsForBilling.length > 0
+                          ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                          : 'bg-[#1D2633] text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      <span>
+                        {issuingGrouped
+                          ? 'A emitir...'
+                          : `Emitir Factura Agrupada (${selectedOrderIdsForBilling.length})`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {unbilledOrders.length === 0 ? (
+                  <p className="text-xs text-slate-400 font-sans py-2">
+                    Todas as ordens de transporte faturáveis já foram emitidas em faturas fiscais AGT.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto pr-1">
+                    {unbilledOrders.slice(0, 12).map((ord) => {
+                      const checked = selectedOrderIdsForBilling.includes(ord.id);
+                      return (
+                        <label
+                          key={ord.id}
+                          className={`rounded-lg border p-2.5 cursor-pointer transition flex items-start gap-2.5 text-xs ${
+                            checked
+                              ? 'border-sky-400 bg-sky-950/30'
+                              : 'border-[#232D3B] bg-[#0E141D] hover:bg-[#161F2D]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedOrderIdsForBilling((prev) =>
+                                e.target.checked
+                                  ? [...prev, ord.id]
+                                  : prev.filter((id) => id !== ord.id)
+                              );
+                            }}
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1 font-mono">
+                              <strong className="text-white">{ord.trackingCode}</strong>
+                              <span className="text-emerald-400 font-bold tabular-nums">
+                                {Math.round(ord.totalAmount).toLocaleString('pt-AO')} Kz
+                              </span>
+                            </div>
+                            <div className="text-slate-200 font-semibold truncate">{ord.clientName}</div>
+                            <div className="text-[10.5px] text-slate-400 truncate font-mono">
+                              NIF {ord.clientTaxId} · {ord.originCity.split(' ')[0]} → {ord.destinationCity.split(' ')[0]}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#12151B] p-3 rounded-xl border border-[#222731]">
             <div className="relative flex-1 max-w-md">
@@ -1292,8 +1658,25 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
               />
             </div>
 
-            <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-              <span>Total: {filteredInvoices.length} documentos emitidos</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+              {selectedInvoiceIdsForMerge.length >= 2 && (
+                <button
+                  type="button"
+                  disabled={mergingInvoices}
+                  onClick={handleMergeSelectedInvoices}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 font-sans font-bold text-xs cursor-pointer shadow"
+                >
+                  <GitMerge className="h-3.5 w-3.5" />
+                  <span>
+                    {mergingInvoices
+                      ? 'A mesclar...'
+                      : `Mesclar Selecionadas (PAI / ${selectedInvoiceIdsForMerge.length} FILHAS)`}
+                  </span>
+                </button>
+              )}
+              <span className="text-slate-400">
+                Total: {filteredInvoices.length} documentos emitidos
+              </span>
             </div>
           </div>
 
@@ -1302,13 +1685,13 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
               <table className="w-full text-left text-xs font-mono">
                 <thead className="bg-[#151820] text-slate-400 uppercase text-[11px] border-b border-[#1E232B]">
                   <tr>
+                    <th className="p-3 w-8 text-center">Sel.</th>
                     <th className="p-3">Doc. / Série</th>
                     <th className="p-3">Data</th>
                     <th className="p-3">Cliente / Adquirente</th>
                     <th className="p-3">NIF</th>
-                    <th className="p-3 text-right">Base Tributável</th>
-                    <th className="p-3 text-right">IVA Liquidado</th>
                     <th className="p-3 text-right">Total a Pagar</th>
+                    <th className="p-3 text-center">Liquidação</th>
                     <th className="p-3 text-center">Estado AGT</th>
                     <th className="p-3 text-center">Ações</th>
                   </tr>
@@ -1316,6 +1699,9 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                 <tbody className="divide-y divide-[#1E232B]">
                   {filteredInvoices.map((inv) => {
                     const isSelected = selectedInvoice?.id === inv.id;
+                    const isMergeChecked = selectedInvoiceIdsForMerge.includes(inv.id);
+                    const isChild = inv.mergeRole === 'FILHA';
+                    const payStatus = inv.paymentStatus || 'EM_ABERTO';
                     return (
                       <tr
                         key={inv.id}
@@ -1324,9 +1710,45 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                           isSelected ? 'bg-[#182430]' : ''
                         }`}
                       >
+                        <td
+                          className="p-3 text-center"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={isChild}
+                            checked={isMergeChecked}
+                            title={
+                              isChild
+                                ? 'Já mesclada como FILHA'
+                                : 'Selecionar para mesclar em Fatura PAI'
+                            }
+                            onChange={(e) => {
+                              setSelectedInvoiceIdsForMerge((prev) =>
+                                e.target.checked
+                                  ? [...prev, inv.id]
+                                  : prev.filter((id) => id !== inv.id)
+                              );
+                            }}
+                          />
+                        </td>
                         <td className="p-3">
-                          <span className="font-bold text-white">{inv.documentNumber}</span>
-                          <span className="block text-[10px] text-slate-500">Hash: {inv.hashControl}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-white">{inv.documentNumber}</span>
+                            {inv.mergeRole === 'PAI' && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-300 text-[9.5px] font-bold">
+                                PAI ({inv.childInvoiceIds?.length || 0})
+                              </span>
+                            )}
+                            {inv.mergeRole === 'FILHA' && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 text-[9.5px]">
+                                FILHA
+                              </span>
+                            )}
+                          </div>
+                          <span className="block text-[10px] text-slate-500">
+                            Hash: {inv.hashControl}
+                          </span>
                         </td>
                         <td className="p-3 text-slate-300">{formatDateDMY(inv.invoiceDate)}</td>
                         <td className="p-3">
@@ -1338,20 +1760,32 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                           )}
                         </td>
                         <td className="p-3 text-slate-400">{inv.customer.taxRegistrationNumber}</td>
-                        <td className="p-3 text-right text-slate-300">
-                          {formatCurrency(inv.totalGrossAoa)}
-                        </td>
-                        <td className="p-3 text-right text-emerald-400 font-bold">
-                          {formatCurrency(inv.totalVatAoa)}
-                        </td>
-                        <td className="p-3 text-right text-white font-bold">
+                        <td className="p-3 text-right text-white font-bold tabular-nums">
                           {formatCurrency(inv.finalPayableAoa)}
+                          {(inv.paidAmountAoa || 0) > 0 && payStatus !== 'PAGO' && (
+                            <span className="block text-[10px] text-emerald-400">
+                              Pago: {formatCurrency(inv.paidAmountAoa || 0)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-center">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                              payStatus === 'PAGO'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : payStatus === 'PARCIAL'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
+                          >
+                            {payStatus}
+                          </span>
                         </td>
                         <td className="p-3 text-center">
                           {inv.submissionStatus === 'COMUNICADO_AGT' ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">
                               <CheckCircle2 className="h-3 w-3" />
-                              <span>Validado AGT</span>
+                              <span>Validado</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
@@ -1360,17 +1794,28 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
                             </span>
                           )}
                         </td>
-                        <td className="p-3 text-center">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedInvoice(inv);
-                              setActiveTab('preview');
-                            }}
-                            className="rounded bg-[#26333F] hover:bg-[#344656] text-white px-2 py-1 text-[11px] transition"
-                          >
-                            Ver Fatura
-                          </button>
+                        <td className="p-3 text-center" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-center gap-1.5">
+                            {payStatus !== 'PAGO' && !isChild && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenSettleInvoice(inv)}
+                                className="rounded bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-1 text-[10.5px] font-sans font-bold transition cursor-pointer"
+                              >
+                                Liquidar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedInvoice(inv);
+                                setActiveTab('preview');
+                              }}
+                              className="rounded bg-[#26333F] hover:bg-[#344656] text-white px-2 py-1 text-[10.5px] font-sans transition cursor-pointer"
+                            >
+                              Ver
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1933,113 +2378,251 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
         </div>
       )}
 
-      {/* TAB 4: TESOURARIA PREDITIVA (7 DIAS - AI WORKING CAPITAL ENGINE) */}
+      {/* TAB 4: TESOURARIA PREDITIVA (7 DIAS / 30 / 60 / 90 DIAS) */}
       {activeTab === 'tesouraria_7d' && (
         <div className="space-y-5 font-mono text-xs">
           <div className="rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-lg space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-3">
               <div>
                 <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold text-[10px] border border-amber-500/30">
-                  Planeamento de Tesouraria e Fundo Maneio TIR
+                  Planeamento de Tesouraria &amp; Fluxo Multiperspetiva
                 </span>
                 <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2 mt-1 font-sans">
                   <DollarSign className="h-4 w-4 text-amber-400" />
-                  <span>Tesouraria Preditiva dos Próximos 7 Dias (Segunda a Domingo)</span>
+                  <span>
+                    {treasuryHorizon === '7d'
+                      ? 'Tesouraria Preditiva dos Próximos 7 Dias (Segunda a Domingo)'
+                      : `Projeção Consolidada de Tesouraria a ${treasuryHorizon.replace('d', '')} Dias`}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-1 font-sans">
-                  Previsão automatizada de desembolsos operacionais da frota (combustível, diárias, portagens e gate fees) 
-                  cruzada com os fluxos previstos de recebimentos de fretes para blindar a liquidez corporativa.
+                  Cruzamento dinâmico entre recebimentos AGT em aberto, contas a pagar a fornecedores (WMS/CMMS), obrigações Back-to-Back e custos operacionais da frota.
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setTreasuryApproved(true);
-                  showToast('✓ Tranche de Tesouraria dos 7 Dias Aprovada pelo Diretor Geral (Eliseu Makai) e Diretor Financeiro!');
-                }}
-                className={`rounded-lg px-4 py-2 text-white font-bold text-xs transition flex items-center gap-2 cursor-pointer shadow-lg ${
-                  treasuryApproved
-                    ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-950'
-                    : 'bg-[#E2711D] hover:bg-[#c96217] shadow-orange-950'
-                }`}
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                <span>{treasuryApproved ? '✓ Tranche Aprovada pela Direção' : 'Aprovar Tranche Semanal'}</span>
-              </button>
-            </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center rounded-lg border border-[#26333F] bg-[#0B1119] p-1">
+                  {(['7d', '30d', '60d', '90d'] as const).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => setTreasuryHorizon(h)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                        treasuryHorizon === h
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {h === '7d' ? '7 Dias' : h === '30d' ? '30 Dias' : h === '60d' ? '60 Dias' : '90 Dias'}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Dashboard Executivo de Tesouraria */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 font-sans">
-              <div className="rounded-lg bg-[#182430] border border-[#26333F] p-3.5">
-                <span className="text-slate-400 text-xs block">Saldo Inicial (Conta BAI Corporate)</span>
-                <strong className="text-lg text-white font-mono block mt-1">45.200.000 Kz</strong>
-                <span className="text-[10px] text-slate-400 font-mono">Disponibilidade Imediata</span>
-              </div>
-
-              <div className="rounded-lg bg-[#182430] border border-emerald-500/30 p-3.5">
-                <span className="text-emerald-300 text-xs block">Recebimentos de Fretes Previstos (7D)</span>
-                <strong className="text-lg text-emerald-400 font-mono block mt-1">+65.000.000 Kz</strong>
-                <span className="text-[10px] text-slate-400 font-mono">Grandes Clientes Faturados</span>
-              </div>
-
-              <div className="rounded-lg bg-[#182430] border border-rose-500/30 p-3.5">
-                <span className="text-rose-300 text-xs block">Desembolsos Operacionais Frota (7D)</span>
-                <strong className="text-lg text-rose-400 font-mono block mt-1">-45.800.000 Kz</strong>
-                <span className="text-[10px] text-slate-400 font-mono">Combustível + Diárias + Portagens</span>
-              </div>
-
-              <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-3.5">
-                <span className="text-emerald-300 text-xs block font-bold">Saldo Projetado Final (Domingo)</span>
-                <strong className="text-lg text-emerald-400 font-mono block mt-1">64.400.000 Kz</strong>
-                <span className="text-[10px] text-emerald-300 font-mono font-bold">Superavit: +19.200.000 Kz</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTreasuryApproved(true);
+                    showToast('✓ Tranche de Tesouraria Aprovada pela Direção!');
+                  }}
+                  className={`rounded-lg px-4 py-2 text-white font-bold text-xs transition flex items-center gap-2 cursor-pointer shadow-lg ${
+                    treasuryApproved
+                      ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-950'
+                      : 'bg-[#E2711D] hover:bg-[#c96217] shadow-orange-950'
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{treasuryApproved ? '✓ Tranche Aprovada' : 'Aprovar Tranche'}</span>
+                </button>
               </div>
             </div>
 
-            {/* Tabela de Discriminação dos 7 Dias */}
-            <div className="rounded-xl border border-[#26333F] overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#182430] text-slate-400 uppercase text-[11px] border-b border-[#26333F]">
-                  <tr>
-                    <th className="p-3">Dia da Semana</th>
-                    <th className="p-3 text-right text-emerald-400">Recebimentos Fretes</th>
-                    <th className="p-3 text-right text-rose-300">Gasóleo / Frota</th>
-                    <th className="p-3 text-right text-amber-300">Diárias &amp; Ajudas TIR</th>
-                    <th className="p-3 text-right text-sky-300">Portagens &amp; Gate Fees</th>
-                    <th className="p-3 text-right text-purple-300">Fundo Emergência</th>
-                    <th className="p-3 text-right font-bold text-white">Saldo Diário Líquido</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#26333F]">
-                  {[
-                    { dia: 'Segunda-feira (21/09)', in: 12500000, comb: 5000000, diarias: 1800000, portagens: 400000, emerg: 1000000 },
-                    { dia: 'Terça-feira (22/09)', in: 6400000, comb: 3200000, diarias: 1200000, portagens: 300000, emerg: 400000 },
-                    { dia: 'Quarta-feira (23/09)', in: 18000000, comb: 6000000, diarias: 2100000, portagens: 500000, emerg: 700000 },
-                    { dia: 'Quinta-feira (24/09)', in: 4100000, comb: 2800000, diarias: 900000, portagens: 200000, emerg: 200000 },
-                    { dia: 'Sexta-feira (25/09)', in: 22000000, comb: 9500000, diarias: 3400000, portagens: 800000, emerg: 1100000 },
-                    { dia: 'Sábado (26/09)', in: 2000000, comb: 1500000, diarias: 800000, portagens: 100000, emerg: 400000 },
-                    { dia: 'Domingo (27/09)', in: 0, comb: 800000, diarias: 400000, portagens: 100000, emerg: 200000 },
-                  ].map((row, idx) => {
-                    const totalOut = row.comb + row.diarias + row.portagens + row.emerg;
-                    const netDay = row.in - totalOut;
+            {treasuryHorizon === '7d' ? (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 font-sans">
+                  <div className="rounded-lg bg-[#182430] border border-[#26333F] p-3.5">
+                    <span className="text-slate-400 text-xs block">Saldo Inicial (Conta BAI Corporate)</span>
+                    <strong className="text-lg text-white font-mono block mt-1 tabular-nums">45.200.000 Kz</strong>
+                    <span className="text-[10px] text-slate-400 font-mono">Disponibilidade Imediata</span>
+                  </div>
 
-                    return (
-                      <tr key={idx} className="hover:bg-[#182430]/60 transition font-mono">
-                        <td className="p-3 font-bold text-white font-sans">{row.dia}</td>
-                        <td className="p-3 text-right text-emerald-400 font-bold">+{row.in.toLocaleString('pt-AO')} Kz</td>
-                        <td className="p-3 text-right text-rose-400">-{row.comb.toLocaleString('pt-AO')} Kz</td>
-                        <td className="p-3 text-right text-amber-400">-{row.diarias.toLocaleString('pt-AO')} Kz</td>
-                        <td className="p-3 text-right text-sky-400">-{row.portagens.toLocaleString('pt-AO')} Kz</td>
-                        <td className="p-3 text-right text-purple-300">-{row.emerg.toLocaleString('pt-AO')} Kz</td>
-                        <td className={`p-3 text-right font-extrabold ${netDay >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {netDay >= 0 ? `+${netDay.toLocaleString('pt-AO')}` : netDay.toLocaleString('pt-AO')} Kz
-                        </td>
+                  <div className="rounded-lg bg-[#182430] border border-emerald-500/30 p-3.5">
+                    <span className="text-emerald-300 text-xs block">Recebimentos de Fretes Previstos (7D)</span>
+                    <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">+65.000.000 Kz</strong>
+                    <span className="text-[10px] text-slate-400 font-mono">Grandes Clientes Faturados</span>
+                  </div>
+
+                  <div className="rounded-lg bg-[#182430] border border-rose-500/30 p-3.5">
+                    <span className="text-rose-300 text-xs block">Desembolsos Operacionais Frota (7D)</span>
+                    <strong className="text-lg text-rose-400 font-mono block mt-1 tabular-nums">-45.800.000 Kz</strong>
+                    <span className="text-[10px] text-slate-400 font-mono">Combustível + Diárias + Portagens</span>
+                  </div>
+
+                  <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-3.5">
+                    <span className="text-emerald-300 text-xs block font-bold">Saldo Projetado Final (Domingo)</span>
+                    <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">64.400.000 Kz</strong>
+                    <span className="text-[10px] text-emerald-300 font-mono font-bold">Superavit: +19.200.000 Kz</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#26333F] overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#182430] text-slate-400 uppercase text-[11px] border-b border-[#26333F]">
+                      <tr>
+                        <th className="p-3">Dia da Semana</th>
+                        <th className="p-3 text-right text-emerald-400">Recebimentos Fretes</th>
+                        <th className="p-3 text-right text-rose-300">Gasóleo / Frota</th>
+                        <th className="p-3 text-right text-amber-300">Diárias &amp; Ajudas TIR</th>
+                        <th className="p-3 text-right text-sky-300">Portagens &amp; Gate Fees</th>
+                        <th className="p-3 text-right text-purple-300">Fundo Emergência</th>
+                        <th className="p-3 text-right font-bold text-white">Saldo Diário Líquido</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#26333F]">
+                      {[
+                        { dia: 'Segunda-feira (21/09)', in: 12500000, comb: 5000000, diarias: 1800000, portagens: 400000, emerg: 1000000 },
+                        { dia: 'Terça-feira (22/09)', in: 6400000, comb: 3200000, diarias: 1200000, portagens: 300000, emerg: 400000 },
+                        { dia: 'Quarta-feira (23/09)', in: 18000000, comb: 6000000, diarias: 2100000, portagens: 500000, emerg: 700000 },
+                        { dia: 'Quinta-feira (24/09)', in: 4100000, comb: 2800000, diarias: 900000, portagens: 200000, emerg: 200000 },
+                        { dia: 'Sexta-feira (25/09)', in: 22000000, comb: 9500000, diarias: 3400000, portagens: 800000, emerg: 1100000 },
+                        { dia: 'Sábado (26/09)', in: 2000000, comb: 1500000, diarias: 800000, portagens: 100000, emerg: 400000 },
+                        { dia: 'Domingo (27/09)', in: 0, comb: 800000, diarias: 400000, portagens: 100000, emerg: 200000 },
+                      ].map((row, idx) => {
+                        const totalOut = row.comb + row.diarias + row.portagens + row.emerg;
+                        const netDay = row.in - totalOut;
+
+                        return (
+                          <tr key={idx} className="hover:bg-[#182430]/60 transition font-mono">
+                            <td className="p-3 font-bold text-white font-sans">{row.dia}</td>
+                            <td className="p-3 text-right text-emerald-400 font-bold tabular-nums">+{row.in.toLocaleString('pt-AO')} Kz</td>
+                            <td className="p-3 text-right text-rose-400 tabular-nums">-{row.comb.toLocaleString('pt-AO')} Kz</td>
+                            <td className="p-3 text-right text-amber-400 tabular-nums">-{row.diarias.toLocaleString('pt-AO')} Kz</td>
+                            <td className="p-3 text-right text-sky-400 tabular-nums">-{row.portagens.toLocaleString('pt-AO')} Kz</td>
+                            <td className="p-3 text-right text-purple-300 tabular-nums">-{row.emerg.toLocaleString('pt-AO')} Kz</td>
+                            <td className={`p-3 text-right font-extrabold tabular-nums ${netDay >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {netDay >= 0 ? `+${netDay.toLocaleString('pt-AO')}` : netDay.toLocaleString('pt-AO')} Kz
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              (() => {
+                const daysNum = treasuryHorizon === '30d' ? 30 : treasuryHorizon === '60d' ? 60 : 90;
+                const proj = supplierPayablesService
+                  .getTreasuryProjection(45200000)
+                  .find((p) => p.horizonDays === daysNum);
+
+                if (!proj) return null;
+
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-sans">
+                      <div className="rounded-lg bg-[#182430] border border-emerald-500/30 p-3.5">
+                        <span className="text-emerald-300 text-xs block">
+                          Recebimentos Previstos ({daysNum}D)
+                        </span>
+                        <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">
+                          +{proj.totals.totalReceivablesAoa.toLocaleString('pt-AO')} Kz
+                        </strong>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Carteira AGT + Contratos
+                        </span>
+                      </div>
+
+                      <div className="rounded-lg bg-[#182430] border border-amber-500/30 p-3.5">
+                        <span className="text-amber-300 text-xs block">
+                          Fornecedores WMS &amp; Oficina
+                        </span>
+                        <strong className="text-lg text-amber-400 font-mono block mt-1 tabular-nums">
+                          -{proj.totals.totalSupplierPayablesAoa.toLocaleString('pt-AO')} Kz
+                        </strong>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Obrigações em Aberto/Parciais
+                        </span>
+                      </div>
+
+                      <div className="rounded-lg bg-[#182430] border border-purple-500/30 p-3.5">
+                        <span className="text-purple-300 text-xs block">
+                          Subcontratados Back-to-Back
+                        </span>
+                        <strong className="text-lg text-purple-300 font-mono block mt-1 tabular-nums">
+                          -{proj.totals.totalSubcontractorsAoa.toLocaleString('pt-AO')} Kz
+                        </strong>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Libertação condicionada ao cliente
+                        </span>
+                      </div>
+
+                      <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-3.5">
+                        <span className="text-emerald-300 text-xs block font-bold">
+                          Saldo Final Projetado ({daysNum}D)
+                        </span>
+                        <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">
+                          {proj.totals.projectedFinalBalanceAoa.toLocaleString('pt-AO')} Kz
+                        </strong>
+                        <span className="text-[10px] text-emerald-300 font-mono">
+                          Base inicial: 45.200.000 Kz
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[#26333F] overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#182430] text-slate-400 uppercase text-[11px] border-b border-[#26333F]">
+                          <tr>
+                            <th className="p-3">Horizonte</th>
+                            <th className="p-3 text-right text-emerald-400">Entradas Clientes</th>
+                            <th className="p-3 text-right text-amber-300">Fornecedores WMS</th>
+                            <th className="p-3 text-right text-purple-300">Subcontratados B2B</th>
+                            <th className="p-3 text-right text-rose-300">Operação Frota</th>
+                            <th className="p-3 text-right">Fluxo Líquido</th>
+                            <th className="p-3 text-right text-white">Saldo Acumulado</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#26333F]">
+                          {proj.buckets.map((b) => (
+                            <tr key={b.label} className="hover:bg-[#182430]/60 transition font-mono">
+                              <td className="p-3 font-sans">
+                                <strong className="text-white block">{b.label}</strong>
+                                <span className="text-[10px] text-slate-400">{b.windowLabel}</span>
+                              </td>
+                              <td className="p-3 text-right text-emerald-400 font-bold tabular-nums">
+                                +{b.receivablesAoa.toLocaleString('pt-AO')} Kz
+                              </td>
+                              <td className="p-3 text-right text-amber-300 tabular-nums">
+                                -{b.supplierPayablesAoa.toLocaleString('pt-AO')} Kz
+                              </td>
+                              <td className="p-3 text-right text-purple-300 tabular-nums">
+                                -{b.subcontractorPayablesAoa.toLocaleString('pt-AO')} Kz
+                              </td>
+                              <td className="p-3 text-right text-rose-400 tabular-nums">
+                                -{b.fleetOperatingOutflowAoa.toLocaleString('pt-AO')} Kz
+                              </td>
+                              <td
+                                className={`p-3 text-right font-bold tabular-nums ${
+                                  b.netCashFlowAoa >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {b.netCashFlowAoa >= 0
+                                  ? `+${b.netCashFlowAoa.toLocaleString('pt-AO')}`
+                                  : b.netCashFlowAoa.toLocaleString('pt-AO')}{' '}
+                                Kz
+                              </td>
+                              <td className="p-3 text-right font-bold text-white tabular-nums">
+                                {b.cumulativeBalanceAoa.toLocaleString('pt-AO')} Kz
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
           </div>
         </div>
       )}
@@ -2782,6 +3365,859 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
         </div>
       )}
 
+      {/* TAB: SUBCONTRATADOS BACK-TO-BACK */}
+      {activeTab === 'subcontratados_b2b' && (
+        <div className="space-y-5 font-mono text-xs">
+          <div className="rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-lg space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-3">
+              <div>
+                <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold text-[10px] border border-purple-500/30">
+                  Controlo Financeiro Back-to-Back (Terceirizados)
+                </span>
+                <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2 mt-1 font-sans">
+                  <Handshake className="h-4 w-4 text-purple-400" />
+                  <span>Gestão de Subcontratados — Bloqueio até Liquidação pelo Cliente</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 font-sans">
+                  O pagamento ao transportador parceiro permanece retido em{' '}
+                  <strong className="text-amber-300">AGUARDANDO_CLIENTE</strong> e só passa a{' '}
+                  <strong className="text-sky-300">LIBERADO</strong> após recebimento da fatura do cliente, exigindo{' '}
+                  <strong className="text-emerald-300">N.º Operação Bancária</strong> para fechar.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowNewSubPartnerModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 px-3.5 py-2 text-xs font-sans font-bold text-white cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Novo Parceiro Subcontratado</span>
+              </button>
+            </div>
+
+            {/* KPIs B2B */}
+            {(() => {
+              const blockedSum = subPayables
+                .filter((p) => p.status === 'AGUARDANDO_CLIENTE')
+                .reduce((a, b) => a + b.netPayableAoa, 0);
+              const unlockedSum = subPayables
+                .filter((p) => p.status === 'LIBERADO')
+                .reduce((a, b) => a + b.netPayableAoa, 0);
+              const paidSum = subPayables
+                .filter((p) => p.status === 'PAGO')
+                .reduce((a, b) => a + b.netPayableAoa, 0);
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-sans">
+                  <div className="rounded-lg bg-[#182430] border border-amber-500/30 p-3.5">
+                    <span className="text-amber-300 text-xs block">Bloqueado (Aguardando Cliente)</span>
+                    <strong className="text-lg text-amber-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(blockedSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Proteção de fluxo de caixa
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-[#182430] border border-sky-500/30 p-3.5">
+                    <span className="text-sky-300 text-xs block">Libertado para Pagamento</span>
+                    <strong className="text-lg text-sky-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(unlockedSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Cliente já liquidou — pronto para transferir
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-[#182430] border border-emerald-500/30 p-3.5">
+                    <span className="text-emerald-300 text-xs block">Liquidado a Parceiros</span>
+                    <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(paidSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Com N.º Operação Bancária auditável
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex flex-wrap gap-2">
+              {(['ALL', 'AGUARDANDO_CLIENTE', 'LIBERADO', 'PAGO'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setSubStatusFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                    subStatusFilter === st
+                      ? 'bg-purple-600 text-white'
+                      : 'bg-[#182430] text-slate-400 hover:text-white border border-[#26333F]'
+                  }`}
+                >
+                  {st === 'ALL'
+                    ? 'Todos'
+                    : st === 'AGUARDANDO_CLIENTE'
+                    ? 'Bloqueados (Cliente)'
+                    : st === 'LIBERADO'
+                    ? 'Libertados'
+                    : 'Pagos'}
+                </button>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-[#26333F] overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#182430] text-slate-400 uppercase text-[11px] border-b border-[#26333F]">
+                  <tr>
+                    <th className="p-3">Ref. / Viagem</th>
+                    <th className="p-3">Parceiro Subcontratado</th>
+                    <th className="p-3">Cliente &amp; Fatura AGT</th>
+                    <th className="p-3 text-right">Bruto</th>
+                    <th className="p-3 text-right">Ret. 6,5%</th>
+                    <th className="p-3 text-right">Líquido a Pagar</th>
+                    <th className="p-3 text-center">Estado Back-to-Back</th>
+                    <th className="p-3 text-right">Ação Financeira</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#26333F]">
+                  {subPayables
+                    .filter((p) => subStatusFilter === 'ALL' || p.status === subStatusFilter)
+                    .map((p) => (
+                      <tr key={p.id} className="hover:bg-[#182430]/60 transition">
+                        <td className="p-3">
+                          <strong className="text-white block">{p.referenceCode}</strong>
+                          <span className="text-[10.5px] text-slate-400">{p.trackingCode}</span>
+                        </td>
+                        <td className="p-3 font-sans">
+                          <div className="font-semibold text-white">{p.subcontractorName}</div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            NIF {p.subcontractorTaxId}
+                          </div>
+                        </td>
+                        <td className="p-3 font-sans">
+                          <div className="text-slate-200">{p.clientName}</div>
+                          <div className="text-[10px] font-mono text-sky-300">
+                            {p.clientInvoiceNumber || 'Sem fatura vinculada'}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right tabular-nums text-slate-300">
+                          {Math.round(p.grossAgreedAoa).toLocaleString('pt-AO')} Kz
+                        </td>
+                        <td className="p-3 text-right tabular-nums text-amber-300">
+                          -{Math.round(p.retentionTaxAoa).toLocaleString('pt-AO')} Kz
+                        </td>
+                        <td className="p-3 text-right tabular-nums font-bold text-white">
+                          {Math.round(p.netPayableAoa).toLocaleString('pt-AO')} Kz
+                        </td>
+                        <td className="p-3 text-center">
+                          {p.status === 'AGUARDANDO_CLIENTE' ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                              AGUARDANDO CLIENTE
+                            </span>
+                          ) : p.status === 'LIBERADO' ? (
+                            <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+                              LIBERADO
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                              PAGO ({p.bankOperationNumber})
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right">
+                          {p.status === 'AGUARDANDO_CLIENTE' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUnlockingSubPayable(p);
+                                setManualClientInvNum(p.clientInvoiceNumber || '');
+                              }}
+                              className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-[10.5px] font-sans font-bold cursor-pointer"
+                            >
+                              Desbloquear B2B
+                            </button>
+                          ) : p.status === 'LIBERADO' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayingSubPayable(p);
+                                setSubBankOp(`OP-BAI-${Date.now().toString().slice(-6)}`);
+                              }}
+                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-sans font-bold cursor-pointer"
+                            >
+                              Pagar Parceiro
+                            </button>
+                          ) : (
+                            <span className="text-[10.5px] text-emerald-400">Liquidado</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: CONTAS A PAGAR FORNECEDORES (WMS & OFICINA) */}
+      {activeTab === 'contas_pagar' && (
+        <div className="space-y-5 font-mono text-xs">
+          <div className="rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-lg space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-3">
+              <div>
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px] border border-amber-500/30">
+                  Integração Armazém WMS &amp; Oficina CMMS
+                </span>
+                <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2 mt-1 font-sans">
+                  <Receipt className="h-4 w-4 text-amber-400" />
+                  <span>Contas a Pagar a Fornecedores — Liquidações Parciais &amp; Totais</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 font-sans">
+                  Todas as entradas de compra no Armazém WMS geram automaticamente um título em aberto. Registe amortizações parciais ou totais com N.º de Operação Bancária.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowNewSupplierModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-sans font-bold text-slate-950 cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Nova Obrigação / Fornecedor</span>
+              </button>
+            </div>
+
+            {(() => {
+              const openSum = supplierPayables
+                .filter((p) => p.status !== 'LIQUIDADO')
+                .reduce((a, b) => a + b.remainingAmountAoa, 0);
+              const paidSum = supplierPayables.reduce((a, b) => a + b.paidAmountAoa, 0);
+              const overdueSum = supplierPayables
+                .filter((p) => p.status === 'VENCIDO')
+                .reduce((a, b) => a + b.remainingAmountAoa, 0);
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-sans">
+                  <div className="rounded-lg bg-[#182430] border border-amber-500/30 p-3.5">
+                    <span className="text-amber-300 text-xs block">Saldo Total a Pagar</span>
+                    <strong className="text-lg text-amber-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(openSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Obrigações WMS + CMMS em aberto
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-[#182430] border border-emerald-500/30 p-3.5">
+                    <span className="text-emerald-300 text-xs block">Total Já Amortizado</span>
+                    <strong className="text-lg text-emerald-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(paidSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Inclui pagamentos parciais
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-[#182430] border border-rose-500/30 p-3.5">
+                    <span className="text-rose-300 text-xs block">Obrigações Vencidas</span>
+                    <strong className="text-lg text-rose-400 font-mono block mt-1 tabular-nums">
+                      {Math.round(overdueSum).toLocaleString('pt-AO')} Kz
+                    </strong>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Prioridade imediata de tesouraria
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="rounded-xl border border-[#26333F] overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#182430] text-slate-400 uppercase text-[11px] border-b border-[#26333F]">
+                  <tr>
+                    <th className="p-3">Título / Origem</th>
+                    <th className="p-3">Fornecedor &amp; Fatura</th>
+                    <th className="p-3">Vencimento</th>
+                    <th className="p-3 text-right">Total</th>
+                    <th className="p-3 text-right">Pago</th>
+                    <th className="p-3 text-right">Em Aberto</th>
+                    <th className="p-3 text-center">Estado</th>
+                    <th className="p-3 text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#26333F]">
+                  {supplierPayables.map((sp) => (
+                    <tr key={sp.id} className="hover:bg-[#182430]/60 transition">
+                      <td className="p-3">
+                        <strong className="text-white block">{sp.payableNumber}</strong>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                          {sp.sourceModule}
+                        </span>
+                      </td>
+                      <td className="p-3 font-sans">
+                        <div className="font-semibold text-white">{sp.supplierName}</div>
+                        <div className="text-[10.5px] font-mono text-slate-400">
+                          Fat: {sp.invoiceNumber} · NIF {sp.supplierTaxId}
+                        </div>
+                        {sp.payments.length > 0 && (
+                          <div className="text-[10px] font-mono text-emerald-400 mt-0.5">
+                            Último pgto: {sp.payments[sp.payments.length - 1].bankOperationNumber} (
+                            {Math.round(sp.payments[sp.payments.length - 1].amountAoa).toLocaleString('pt-AO')} Kz)
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-300 whitespace-nowrap">{sp.dueDate}</td>
+                      <td className="p-3 text-right tabular-nums text-white">
+                        {Math.round(sp.totalAmountAoa).toLocaleString('pt-AO')} Kz
+                      </td>
+                      <td className="p-3 text-right tabular-nums text-emerald-400">
+                        {Math.round(sp.paidAmountAoa).toLocaleString('pt-AO')} Kz
+                      </td>
+                      <td className="p-3 text-right tabular-nums font-bold text-amber-300">
+                        {Math.round(sp.remainingAmountAoa).toLocaleString('pt-AO')} Kz
+                      </td>
+                      <td className="p-3 text-center">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            sp.status === 'LIQUIDADO'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : sp.status === 'PARCIAL'
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : sp.status === 'VENCIDO'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {sp.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        {sp.status !== 'LIQUIDADO' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayingSupplier(sp);
+                              setSupplierPayAmount(Math.round(sp.remainingAmountAoa));
+                              setSupplierPayBankOp(`OP-BAI-${Date.now().toString().slice(-6)}`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-sans font-bold cursor-pointer"
+                          >
+                            <Banknote className="h-3 w-3" />
+                            <span>Pagar (Parcial/Total)</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10.5px] text-emerald-400">✓ Liquidado</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: LIQUIDAR FACTURA AGT DO CLIENTE */}
+      {settlingInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">
+                Registar Liquidação — {settlingInvoice.documentNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSettlingInvoice(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleConfirmSettleInvoice} className="space-y-3 text-xs">
+              <div className="rounded bg-[#182430] p-3 font-mono text-slate-300">
+                <div>Cliente: <strong className="text-white">{settlingInvoice.customer.name}</strong></div>
+                <div>
+                  Em Aberto:{' '}
+                  <strong className="text-amber-300">
+                    {Math.round(
+                      settlingInvoice.finalPayableAoa - (settlingInvoice.paidAmountAoa || 0)
+                    ).toLocaleString('pt-AO')}{' '}
+                    Kz
+                  </strong>
+                </div>
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Montante Recebido (Kz)</label>
+                <input
+                  type="number"
+                  value={settleAmountAoa}
+                  onChange={(e) => setSettleAmountAoa(Number(e.target.value))}
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-emerald-300 font-mono font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">N.º Operação Bancária / Borderô</label>
+                <input
+                  type="text"
+                  value={settleBankRef}
+                  onChange={(e) => setSettleBankRef(e.target.value)}
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSettlingInvoice(null)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={settlingSaving}
+                  className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-white font-bold cursor-pointer"
+                >
+                  {settlingSaving ? 'A processar...' : 'Confirmar Recebimento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DESBLOQUEAR BACK-TO-BACK MANUALMENTE */}
+      {unlockingSubPayable && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">
+                Libertar Back-to-Back — {unlockingSubPayable.referenceCode}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUnlockingSubPayable(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await subcontractorService.manualUnlockWithClientInvoice(
+                  unlockingSubPayable.id,
+                  manualClientInvNum
+                );
+                setUnlockingSubPayable(null);
+                showToast(`✓ Título ${unlockingSubPayable.referenceCode} libertado para pagamento.`);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <p className="text-slate-300">
+                Confirme a fatura liquidada pelo cliente <strong>{unlockingSubPayable.clientName}</strong> para desbloquear o pagamento a <strong>{unlockingSubPayable.subcontractorName}</strong>.
+              </p>
+              <div>
+                <label className="text-slate-400 block mb-1">N.º Fatura / Recibo do Cliente</label>
+                <input
+                  type="text"
+                  value={manualClientInvNum}
+                  onChange={(e) => setManualClientInvNum(e.target.value)}
+                  placeholder="Ex: FT AGT26/2"
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setUnlockingSubPayable(null)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-white font-bold cursor-pointer"
+                >
+                  Libertar Pagamento
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PAGAR SUBCONTRATADO COM N.º OPERAÇÃO BANCÁRIA */}
+      {payingSubPayable && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">
+                Pagar Subcontratado — {payingSubPayable.referenceCode}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPayingSubPayable(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await subcontractorService.paySubcontractor(payingSubPayable.id, subBankOp);
+                  setPayingSubPayable(null);
+                  showToast(`✓ Pagamento ao subcontratado liquidado (${subBankOp}).`);
+                } catch (err: any) {
+                  showToast(err.message);
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="rounded bg-[#182430] p-3 font-mono text-slate-300 space-y-1">
+                <div>Parceiro: <strong className="text-white">{payingSubPayable.subcontractorName}</strong></div>
+                <div>
+                  Líquido a Transferir:{' '}
+                  <strong className="text-emerald-400">
+                    {Math.round(payingSubPayable.netPayableAoa).toLocaleString('pt-AO')} Kz
+                  </strong>
+                </div>
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">N.º Operação Bancária (Obrigatório)</label>
+                <input
+                  type="text"
+                  value={subBankOp}
+                  onChange={(e) => setSubBankOp(e.target.value)}
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPayingSubPayable(null)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-white font-bold cursor-pointer"
+                >
+                  Confirmar Transferência
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: NOVO PARCEIRO SUBCONTRATADO */}
+      {showNewSubPartnerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">Cadastrar Parceiro Subcontratado</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewSubPartnerModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await subcontractorService.addPartner({
+                  name: newPartnerForm.name,
+                  taxId: newPartnerForm.taxId,
+                  contactPhone: newPartnerForm.contactPhone,
+                  bankName: newPartnerForm.bankName,
+                  iban: newPartnerForm.iban,
+                  retentionRatePercent: Number(newPartnerForm.retentionRatePercent),
+                  status: 'ativo',
+                });
+                setShowNewSubPartnerModal(false);
+                showToast(`✓ Subcontratado "${newPartnerForm.name}" cadastrado.`);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-400 block mb-1">Empresa Transportadora</label>
+                  <input
+                    type="text"
+                    value={newPartnerForm.name}
+                    onChange={(e) => setNewPartnerForm({ ...newPartnerForm, name: e.target.value })}
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">NIF</label>
+                  <input
+                    type="text"
+                    value={newPartnerForm.taxId}
+                    onChange={(e) => setNewPartnerForm({ ...newPartnerForm, taxId: e.target.value })}
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Banco</label>
+                  <input
+                    type="text"
+                    value={newPartnerForm.bankName}
+                    onChange={(e) =>
+                      setNewPartnerForm({ ...newPartnerForm, bankName: e.target.value })
+                    }
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">IBAN</label>
+                  <input
+                    type="text"
+                    value={newPartnerForm.iban}
+                    onChange={(e) => setNewPartnerForm({ ...newPartnerForm, iban: e.target.value })}
+                    placeholder="AO06 0040 ..."
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewSubPartnerModal(false)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-purple-600 hover:bg-purple-500 px-4 py-2 text-white font-bold cursor-pointer"
+                >
+                  Guardar Parceiro
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: REGISTAR PAGAMENTO PARCIAL / TOTAL A FORNECEDOR */}
+      {payingSupplier && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">
+                Pagar Fornecedor — {payingSupplier.payableNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPayingSupplier(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const updated = await supplierPayablesService.registerPartialPayment({
+                    payableId: payingSupplier.id,
+                    amountAoa: Number(supplierPayAmount),
+                    bankOperationNumber: supplierPayBankOp,
+                    method: supplierPayMethod,
+                    registeredBy: currentUser?.name || 'Direção Financeira',
+                  });
+                  setPayingSupplier(null);
+                  showToast(
+                    `✓ Pagamento registado! Estado do título ${updated.payableNumber}: ${updated.status}.`
+                  );
+                } catch (err: any) {
+                  showToast(err.message);
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="rounded bg-[#182430] p-3 font-mono text-slate-300 space-y-1">
+                <div>Fornecedor: <strong className="text-white">{payingSupplier.supplierName}</strong></div>
+                <div>
+                  Saldo em Aberto:{' '}
+                  <strong className="text-amber-300">
+                    {Math.round(payingSupplier.remainingAmountAoa).toLocaleString('pt-AO')} Kz
+                  </strong>
+                </div>
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Valor a Amortizar (Kz)</label>
+                <input
+                  type="number"
+                  value={supplierPayAmount}
+                  onChange={(e) => setSupplierPayAmount(Number(e.target.value))}
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-emerald-300 font-mono font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Canal Bancário / Método</label>
+                <select
+                  value={supplierPayMethod}
+                  onChange={(e) =>
+                    setSupplierPayMethod(e.target.value as SupplierPaymentInstallment['method'])
+                  }
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                >
+                  <option value="TRANSFERENCIA_BAI">Transferência BAI</option>
+                  <option value="TRANSFERENCIA_BFA">Transferência BFA</option>
+                  <option value="MULTICAIXA">Multicaixa Empresas</option>
+                  <option value="NUMERARIO">Caixa / Numerário</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">N.º Operação Bancária</label>
+                <input
+                  type="text"
+                  value={supplierPayBankOp}
+                  onChange={(e) => setSupplierPayBankOp(e.target.value)}
+                  className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPayingSupplier(null)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-white font-bold cursor-pointer"
+                >
+                  Registar Amortização
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: NOVA OBRIGAÇÃO / FORNECEDOR */}
+      {showNewSupplierModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-4 font-sans">
+            <div className="flex items-center justify-between border-b border-[#26333F] pb-3">
+              <h3 className="text-base font-bold text-white">Registar Nova Conta a Pagar</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewSupplierModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await supplierPayablesService.registerPayable({
+                  supplierId: `sup-${Date.now()}`,
+                  supplierName: newSupplierForm.supplierName,
+                  supplierTaxId: newSupplierForm.supplierTaxId,
+                  invoiceNumber: newSupplierForm.invoiceNumber,
+                  sourceModule: newSupplierForm.sourceModule,
+                  totalAmountAoa: Number(newSupplierForm.totalAmountAoa),
+                  paymentTermsDays: Number(newSupplierForm.paymentTermsDays),
+                  notes: newSupplierForm.notes,
+                });
+                setShowNewSupplierModal(false);
+                showToast(`✓ Obrigação a ${newSupplierForm.supplierName} registada.`);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-400 block mb-1">Fornecedor</label>
+                  <input
+                    type="text"
+                    value={newSupplierForm.supplierName}
+                    onChange={(e) =>
+                      setNewSupplierForm({ ...newSupplierForm, supplierName: e.target.value })
+                    }
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">NIF do Fornecedor</label>
+                  <input
+                    type="text"
+                    value={newSupplierForm.supplierTaxId}
+                    onChange={(e) =>
+                      setNewSupplierForm({ ...newSupplierForm, supplierTaxId: e.target.value })
+                    }
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">N.º Fatura do Fornecedor</label>
+                  <input
+                    type="text"
+                    value={newSupplierForm.invoiceNumber}
+                    onChange={(e) =>
+                      setNewSupplierForm({ ...newSupplierForm, invoiceNumber: e.target.value })
+                    }
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Montante (Kz)</label>
+                  <input
+                    type="number"
+                    step="10000"
+                    value={newSupplierForm.totalAmountAoa}
+                    onChange={(e) =>
+                      setNewSupplierForm({
+                        ...newSupplierForm,
+                        totalAmountAoa: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-amber-300 font-mono font-bold"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewSupplierModal(false)}
+                  className="rounded-lg border border-[#26333F] bg-[#182430] px-4 py-2 text-slate-300 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 hover:bg-amber-400 px-4 py-2 text-slate-950 font-bold cursor-pointer"
+                >
+                  Registar Obrigação
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* MODAL DE DECLARAÇÃO FORMAL DE COMPENSAÇÃO TRIBUTÁRIA AGT (ART. 67.º CII) */}
       {retentionCertificateModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-mono text-xs">
@@ -2927,6 +4363,16 @@ export const AgtFinanceStation: React.FC<AgtFinanceStationProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* =====================================================================
+          TAB: LIQUIDAÇÃO REAL & DRE GLOBAL CONSOLIDADO (B.3)
+          ===================================================================== */}
+      {activeTab === 'liquidacao_real' && (
+        <RealLiquidationPanel
+          onNavigateModule={onNavigateModule}
+          showToast={showToast}
+        />
       )}
 
       {/* Modal de Envio de Pró-forma por Email com Vínculo ao Cliente */}

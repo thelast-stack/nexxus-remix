@@ -32,6 +32,7 @@ import { SystemDiagram } from './components/SystemDiagram';
 import { PwaInstallButton } from './components/PwaInstallButton';
 import { InternalMessenger } from './components/InternalMessenger';
 import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
+import { GlobalProcurementBell } from './components/wms/GlobalProcurementBell';
 import { messageService } from './services/messageService';
 import { db } from './services/storage';
 import { ModuleId, NexxusUser, TransportOrder, Vehicle, Driver, Invoice } from './types';
@@ -260,7 +261,22 @@ export default function App() {
       case 'gps':
         return { area: 'Operações & Despacho', sub: 'Telemetria & Rastreio', color: '#E2711D' };
       case 'frota':
-        return { area: 'Frota, Oficina & CMMS', sub: 'Gestão de Frota & CMMS', color: '#10B981' };
+        return { area: 'Frota, Oficina & CMMS', sub: 'Gestão de Frota & Activos', color: '#10B981' };
+      case 'manutencao':
+        return { area: 'Frota, Oficina & CMMS', sub: 'CMMS — Manutenção de Pesados', color: '#10B981' };
+      case 'armazem': {
+        let subTitle = 'Fundação WMS Multicategoria';
+        if (targetSubTab === 'operacoes_etapa3') subTitle = 'Recepção Cega, Putaway & FEFO';
+        else if (targetSubTab === 'outbound_etapa4') subTitle = 'Picking, Ondas VOR & Entregas';
+        else if (targetSubTab === 'analytics_etapa5') subTitle = 'KPIs, Terminal Móvel & Auditoria';
+        else if (targetSubTab === 'catalogo') subTitle = 'Catálogo & Stock OEM';
+        else if (targetSubTab === 'entradas') subTitle = 'Entradas & Compras';
+        else if (targetSubTab === 'saidas') subTitle = 'Saídas & Requisições CMMS';
+        else if (targetSubTab === 'cmms_financeiro') subTitle = 'Financeiro, Custos & DRE';
+        else if (targetSubTab === 'inventario') subTitle = 'Inventário & Auditoria';
+        else if (targetSubTab === 'fornecedores') subTitle = 'Fornecedores Credenciados';
+        return { area: 'Armazém Central & WMS', sub: subTitle, color: '#06B6D4' };
+      }
       case 'checklist':
         return { area: 'Frota, Oficina & CMMS', sub: 'Checklist Pré-Viagem', color: '#10B981' };
       case 'combustivel':
@@ -383,7 +399,7 @@ export default function App() {
                 ÁREAS
               </span>
               <span className="hidden sm:inline-flex text-[10px] font-mono text-slate-400">
-                · 7 Polos
+                · 8 Áreas
               </span>
             </button>
             <div className="min-w-0">
@@ -455,6 +471,11 @@ export default function App() {
                 <span className="hidden md:inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
               )}
             </button>
+
+            {/* Sino Global de Avisos: Compras, Pagamentos e Chegadas ao Armazém */}
+            <GlobalProcurementBell
+              onNavigateModule={(mod, sub) => handleNavigate(sub ? `${mod}:${sub}` : mod)}
+            />
 
             {/* Gabinete Soberano de IA (Exclusivo Diretor Geral e Administrador) */}
             {isDirector(currentUser) && (

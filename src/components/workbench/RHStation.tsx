@@ -55,6 +55,7 @@ import { VacationManagementTab } from './rh/VacationManagementTab';
 import { DossierAndMedicineTab } from './rh/DossierAndMedicineTab';
 import { EmployeeDossierModal } from './rh/EmployeeDossierModal';
 import { printElement, downloadDocumentPdf } from '../../utils/printDocument';
+import { DepartmentPurchaseBar } from './wms/PurchaseRequestTracker';
 
 export type RHStationTab =
   | 'MOTORISTAS_COMPLIANCE'
@@ -527,6 +528,7 @@ Data de Emissão: ${new Date().toLocaleString('pt-AO')}
 
   return (
     <div className="space-y-6">
+      <DepartmentPurchaseBar department="RH" showToast={showToast} />
       {/* Enterprise HR Header */}
       <div className="rounded-xl border border-[#222731] bg-[#12151B] p-5 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#1E232B] pb-4">

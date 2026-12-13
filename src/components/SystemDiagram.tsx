@@ -52,7 +52,7 @@ export const SystemDiagram: React.FC<SystemDiagramProps> = ({ selectedModuleId, 
             Topologia de Dados &amp; Grafo de Dependências entre Módulos
           </span>
         </div>
-        <span className="text-xs text-slate-500 font-mono">15 Módulos · 5 Clusters · 1 Camada Core</span>
+        <span className="text-xs text-slate-500 font-mono">16 Módulos · 6 Clusters · 1 Camada Core</span>
       </div>
 
       <svg

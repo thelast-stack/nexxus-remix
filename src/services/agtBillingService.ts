@@ -16,6 +16,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { correlatedDataService } from './correlatedDataService';
+import { subcontractorService } from './subcontractorService';
+import { db } from './storage';
 import {
   AgtCompanyProfile,
   AgtCustomer,
@@ -27,6 +29,7 @@ import {
   AgtTaxSummary,
   AgtVatRateCategory,
   CurrencyCode,
+  TransportOrder,
 } from '../types';
 
 export const ANGOLA_COMPANY_DEFAULT: AgtCompanyProfile = {
@@ -668,6 +671,199 @@ class AgtBillingService {
   }
 
   /**
+   * Faturação Agrupada AGT: consolida múltiplos serviços/ordens de transporte do mesmo cliente numa única Fatura Fiscal
+   */
+  public async issueGroupedInvoice(params: {
+    orders: TransportOrder[];
+    customer: AgtCustomer;
+    documentType?: AgtDocumentType;
+    vatCategory?: AgtVatRateCategory;
+    customManualNumber?: string;
+  }): Promise<AgtInvoice> {
+    if (!params.orders || params.orders.length === 0) {
+      throw new Error('Selecione pelo menos 1 serviço/viagem para facturar.');
+    }
+
+    const vatCategory = params.vatCategory || 'NOR';
+    const vatInfo = this.getVatRate(vatCategory, params.customer.address.province);
+
+    const lines: AgtInvoiceLine[] = params.orders.map((ord, index) => {
+      const unitPrice = ord.totalAmount;
+      const taxAmount = Math.round(unitPrice * (vatInfo.rate / 100) * 100) / 100;
+      return {
+        lineNumber: index + 1,
+        itemCode: ord.trackingCode,
+        itemDescription: `Frete ${ord.trackingCode}: ${ord.originCity} → ${ord.destinationCity} (${ord.cargoDescription}${ord.containerMode === 'DUPLO_20_PES' ? ' · 2x Contentor 20\'' : ''})`,
+        quantity: 1,
+        unitOfMeasure: 'VIAGEM',
+        unitPrice,
+        discountAmount: 0,
+        taxRateCategory: vatCategory,
+        taxPercentage: vatInfo.rate,
+        grossAmount: unitPrice,
+        taxAmount,
+        netAmount: unitPrice + taxAmount,
+        transportDetails: {
+          originLocation: ord.originCity,
+          destinationLocation: ord.destinationCity,
+          cargoManifestRef: ord.trackingCode,
+          vehiclePlate: ord.assignedVehicleId,
+          driverName: ord.assignedDriverId,
+        },
+      };
+    });
+
+    const invoice = await this.issueInvoice({
+      documentType: params.documentType || 'FT',
+      customer: params.customer,
+      lines,
+      currency: 'AOA',
+    });
+
+    invoice.linkedOrderIds = params.orders.map((o) => o.id);
+    invoice.mergeRole = 'INDEPENDENTE';
+    invoice.paymentStatus = 'EM_ABERTO';
+    invoice.paidAmountAoa = 0;
+    const due = new Date();
+    due.setDate(due.getDate() + 30);
+    invoice.dueDate = due.toISOString().slice(0, 10);
+
+    if (params.customManualNumber && params.customManualNumber.trim()) {
+      invoice.documentNumber = params.customManualNumber.trim();
+    }
+
+    this.saveToStorage();
+    this.notify();
+
+    try {
+      await setDoc(doc(dbFirestore, 'agtInvoices', invoice.id), JSON.parse(JSON.stringify(invoice)), { merge: true });
+      for (const ord of params.orders) {
+        await db.saveOrder({
+          ...ord,
+          status: 'faturado',
+          billedInvoiceId: invoice.id,
+        });
+      }
+    } catch (e) {
+      console.debug('Grouped invoice update notice:', e);
+    }
+
+    return invoice;
+  }
+
+  /**
+   * Mesclagem de Facturas (PAI / FILHAS): agrupa 2+ facturas do mesmo cliente numa Fatura PAI consolidada
+   */
+  public async mergeInvoicesAsParent(childInvoiceIds: string[]): Promise<AgtInvoice> {
+    if (childInvoiceIds.length < 2) {
+      throw new Error('Selecione pelo menos 2 faturas do mesmo cliente para mesclar.');
+    }
+
+    const targets = this.invoices.filter((i) => childInvoiceIds.includes(i.id));
+    if (targets.length < 2) throw new Error('Faturas selecionadas inválidas.');
+
+    const baseTaxId = targets[0].customer.taxRegistrationNumber;
+    const sameClient = targets.every((t) => t.customer.taxRegistrationNumber === baseTaxId);
+    if (!sameClient) {
+      throw new Error('Todas as faturas a mesclar devem pertencer ao mesmo cliente (mesmo NIF).');
+    }
+
+    const combinedLines: AgtInvoiceLine[] = [];
+    let lineCounter = 1;
+    targets.forEach((child) => {
+      child.lines.forEach((l) => {
+        combinedLines.push({
+          ...l,
+          lineNumber: lineCounter++,
+          itemDescription: `[${child.documentNumber}] ${l.itemDescription}`,
+        });
+      });
+    });
+
+    const parentInvoice = await this.issueInvoice({
+      documentType: 'FT',
+      customer: targets[0].customer,
+      lines: combinedLines,
+      currency: targets[0].currency,
+    });
+
+    parentInvoice.mergeRole = 'PAI';
+    parentInvoice.childInvoiceIds = targets.map((t) => t.id);
+    parentInvoice.paymentStatus = 'EM_ABERTO';
+    parentInvoice.paidAmountAoa = 0;
+
+    for (const child of targets) {
+      child.mergeRole = 'FILHA';
+      child.parentInvoiceId = parentInvoice.id;
+      try {
+        await setDoc(doc(dbFirestore, 'agtInvoices', child.id), JSON.parse(JSON.stringify(child)), { merge: true });
+      } catch {}
+    }
+
+    this.saveToStorage();
+    this.notify();
+    try {
+      await setDoc(doc(dbFirestore, 'agtInvoices', parentInvoice.id), JSON.parse(JSON.stringify(parentInvoice)), { merge: true });
+    } catch {}
+
+    return parentInvoice;
+  }
+
+  /**
+   * Regista liquidação (total ou parcial) da fatura AGT e desbloqueia automaticamente Back-to-Back de subcontratados
+   */
+  public async registerInvoicePayment(
+    invoiceId: string,
+    amountAoa: number,
+    bankRef: string
+  ): Promise<{ invoice: AgtInvoice; unlockedSubcontractors: number }> {
+    const idx = this.invoices.findIndex((i) => i.id === invoiceId);
+    if (idx === -1) throw new Error('Fatura AGT não encontrada.');
+    const inv = this.invoices[idx];
+
+    const newPaid = Math.min(inv.finalPayableAoa, (inv.paidAmountAoa || 0) + amountAoa);
+    const isFullyPaid = newPaid >= inv.finalPayableAoa - 1;
+
+    inv.paidAmountAoa = newPaid;
+    inv.paymentStatus = isFullyPaid ? 'PAGO' : 'PARCIAL';
+    inv.paidAt = new Date().toISOString();
+    inv.paymentBankRef = bankRef.trim() || `RC-${inv.documentNumber}`;
+
+    this.saveToStorage();
+    this.notify();
+
+    let unlockedSubcontractors = 0;
+    if (isFullyPaid) {
+      unlockedSubcontractors = await subcontractorService.unlockByClientInvoicePayment(inv.id, inv.documentNumber);
+
+      // Sincronizar faturas legadas associadas às ordens liquidadas (A.1)
+      try {
+        const legacyInvoices = await db.getInvoices();
+        const linkedOrders = inv.linkedOrderIds || [];
+        for (const leg of legacyInvoices) {
+          if (
+            leg.agtInvoiceId === inv.id ||
+            (linkedOrders.length > 0 && linkedOrders.includes(leg.orderId))
+          ) {
+            leg.type = 'FATURA_FINAL';
+            leg.status = 'PAGO';
+            leg.agtInvoiceId = inv.id;
+            leg.agtDocumentNumber = inv.documentNumber;
+            leg.hashAgt = inv.hashControl;
+            await db.saveInvoice(leg);
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      await setDoc(doc(dbFirestore, 'agtInvoices', inv.id), JSON.parse(JSON.stringify(inv)), { merge: true });
+    } catch {}
+
+    return { invoice: inv, unlockedSubcontractors };
+  }
+
+  /**
    * Envia fatura para a fila de sincronização em contingência
    */
   private queueForOfflineSync(invoice: AgtInvoice) {
@@ -943,6 +1139,12 @@ class AgtBillingService {
       agtSubmissionDate: '2026-09-15T09:30:05Z',
       isContingency: false,
       agtQrCodeString: `A:5417088921*B:5401928374*C:FT AGT26/1*D:2026-09-15*E:AOA*F:${t1.netTotal.toFixed(2)}*G:${t1.taxTotal.toFixed(2)}*H:AGT-2026-FT-94819201*I:${hc1}`,
+      paymentStatus: 'PAGO',
+      paidAmountAoa: t1.finalPayableAoa,
+      paidAt: '2026-09-17T09:10:00Z',
+      paymentBankRef: 'BAI-TRF-20260917-001',
+      dueDate: '2026-10-15',
+      mergeRole: 'INDEPENDENTE',
     };
 
     // Build initial invoice 2
@@ -989,6 +1191,12 @@ class AgtBillingService {
       agtSubmissionDate: '2026-09-16T11:15:04Z',
       isContingency: false,
       agtQrCodeString: `A:5417088921*B:5400001928*C:FT AGT26/2*D:2026-09-16*E:AOA*F:${t2.netTotal.toFixed(2)}*G:${t2.taxTotal.toFixed(2)}*H:AGT-2026-FT-94819202*I:${hc2}`,
+      paymentStatus: 'PARCIAL',
+      paidAmountAoa: 1500000,
+      paidAt: '2026-09-22T14:30:00Z',
+      paymentBankRef: 'BFA-TRF-20260922-044',
+      dueDate: '2026-10-16',
+      mergeRole: 'INDEPENDENTE',
     };
 
     // Build initial invoice 3 (em contingência para demonstração)
@@ -1034,6 +1242,10 @@ class AgtBillingService {
       isContingency: true,
       contingencyReason: 'Falha de ligação ao Web Service da AGT (Oscilação de rede Luanda-Cabinda)',
       agtQrCodeString: `A:5417088921*B:5419082193*C:FT AGT26/3*D:2026-09-17*E:AOA*F:${t3.netTotal.toFixed(2)}*G:${t3.taxTotal.toFixed(2)}*H:PENDING_OFFLINE*I:${hc3}`,
+      paymentStatus: 'EM_ABERTO',
+      paidAmountAoa: 0,
+      dueDate: '2026-10-17',
+      mergeRole: 'INDEPENDENTE',
     };
 
     this.invoices = [inv3, inv2, inv1];

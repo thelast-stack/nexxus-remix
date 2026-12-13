@@ -18,8 +18,19 @@ import {
   ArrowRight,
   ShieldCheck,
   Filter,
+  Printer,
+  Download,
+  CalendarClock,
+  AlertTriangle,
 } from 'lucide-react';
 import { clientService, ClientCustomer } from '../../services/clientService';
+import {
+  clientAccountService,
+  ClientDebtAgingSummary,
+  ClientStatementEntry,
+} from '../../services/clientAccountService';
+import { ClientPaymentPlan } from '../../types';
+import { printElement, downloadDocumentPdf } from '../../utils/printDocument';
 
 interface ClientesManagerProps {
   onSelectClientForQuote?: (client: ClientCustomer) => void;
@@ -69,6 +80,16 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
   // Modals
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientCustomer | null>(null);
+  const [statementClient, setStatementClient] = useState<ClientCustomer | null>(null);
+  const [statementTab, setStatementTab] = useState<'extrato' | 'divida' | 'planos'>('extrato');
+  const [planForm, setPlanForm] = useState({
+    totalDebtAoa: 0,
+    installmentsCount: 3,
+    frequency: 'MENSAL' as 'MENSAL' | 'QUINZENAL',
+    startDate: new Date().toISOString().slice(0, 10),
+    notes: '',
+  });
+  const [plansTick, setPlansTick] = useState(0);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -97,6 +118,8 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
 
   useEffect(() => {
     refreshClients();
+    const unsub = clientAccountService.subscribe(() => setPlansTick((t) => t + 1));
+    return unsub;
   }, []);
 
   // Filtered clients
@@ -246,6 +269,57 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
       showToast(`Cliente "${client.name}" removido.`);
     }
   };
+
+  const handleOpenStatement = (
+    client: ClientCustomer,
+    tab: 'extrato' | 'divida' | 'planos' = 'extrato'
+  ) => {
+    const aging = clientAccountService.getClientDebtAging(client);
+    setStatementClient(client);
+    setStatementTab(tab);
+    setPlanForm({
+      totalDebtAoa: Math.round(aging.currentBalanceAoa),
+      installmentsCount: 3,
+      frequency: 'MENSAL',
+      startDate: new Date().toISOString().slice(0, 10),
+      notes: `Acordo de regularização — ${client.name}`,
+    });
+  };
+
+  const handleCreatePaymentPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!statementClient) return;
+    if (planForm.totalDebtAoa <= 0) {
+      showToast('Indique um valor de dívida superior a zero para parcelar.');
+      return;
+    }
+    await clientAccountService.createPaymentPlan({
+      client: statementClient,
+      totalDebtAoa: Number(planForm.totalDebtAoa),
+      installmentsCount: Number(planForm.installmentsCount),
+      frequency: planForm.frequency,
+      startDate: planForm.startDate,
+      notes: planForm.notes,
+    });
+    showToast(`Plano de Pagamento em ${planForm.installmentsCount} prestações criado com sucesso.`);
+  };
+
+  const handlePayInstallment = async (planId: string, installmentNumber: number) => {
+    const bankRef = `REC-PL-${Date.now().toString().slice(-5)}`;
+    await clientAccountService.markInstallmentPaid(planId, installmentNumber, bankRef);
+    showToast(`Prestação #${installmentNumber} liquidada (${bankRef}).`);
+  };
+
+  const activeStatement: ClientStatementEntry[] = statementClient
+    ? clientAccountService.getClientStatement(statementClient)
+    : [];
+  const activeAging: ClientDebtAgingSummary | null = statementClient
+    ? clientAccountService.getClientDebtAging(statementClient)
+    : null;
+  const activePlans: ClientPaymentPlan[] = statementClient
+    ? clientAccountService.getPaymentPlans(statementClient.id)
+    : [];
+  void plansTick;
 
   return (
     <div className="space-y-6">
@@ -476,14 +550,30 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
                       </td>
 
                       <td className="p-3 whitespace-nowrap">
-                        <div className="font-bold text-emerald-400">
-                          {Math.round(client.creditLimitAoa).toLocaleString('pt-AO')} Kz
-                        </div>
-                        <div className="text-[10px] text-slate-400 font-sans">
-                          {client.paymentTermsDays === 0
-                            ? 'Pronto Pagamento'
-                            : `Prazo: ${client.paymentTermsDays} dias`}
-                        </div>
+                        {(() => {
+                          const aging = clientAccountService.getClientDebtAging(client);
+                          return (
+                            <>
+                              <div className="font-bold text-emerald-400 tabular-nums">
+                                Limite: {Math.round(client.creditLimitAoa).toLocaleString('pt-AO')} Kz
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-sans">
+                                {client.paymentTermsDays === 0
+                                  ? 'Pronto Pagamento'
+                                  : `Prazo: ${client.paymentTermsDays} dias`}
+                                {aging.currentBalanceAoa > 0 && (
+                                  <span
+                                    className={`ml-1.5 font-mono font-bold ${
+                                      aging.creditExceeded ? 'text-rose-400' : 'text-amber-300'
+                                    }`}
+                                  >
+                                    · Saldo: {Math.round(aging.currentBalanceAoa).toLocaleString('pt-AO')} Kz
+                                  </span>
+                                )}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
 
                       <td className="p-3 whitespace-nowrap">
@@ -512,6 +602,15 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
 
                       <td className="p-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => handleOpenStatement(client, 'extrato')}
+                            title="Consultar Extrato de Conta Corrente, Dívida e Planos de Pagamento"
+                            className="px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-sans font-bold transition cursor-pointer flex items-center gap-1"
+                          >
+                            <FileText className="h-3 w-3" />
+                            <span>Extrato &amp; Dívida</span>
+                          </button>
+
                           {/* Botão de Cotação Rápida */}
                           {onSelectClientForQuote && !isBlocked && (
                             <button
@@ -838,6 +937,494 @@ export const ClientesManager: React.FC<ClientesManagerProps> = ({
           </div>
         </div>
       )}
+      {/* MODAL: EXTRATO DE CONTA, DÍVIDA (VENCIDA VS A VENCER) & PLANOS DE PAGAMENTO */}
+      {statementClient && activeAging && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="w-full max-w-5xl rounded-2xl border border-[#26333F] bg-[#111827] p-6 shadow-2xl space-y-5 font-sans my-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-4 no-print">
+              <div>
+                <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase tracking-widest block">
+                  CONTA CORRENTE · {statementClient.code} · NIF {statementClient.taxId}
+                </span>
+                <h3 className="text-lg font-bold text-white mt-0.5">{statementClient.name}</h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {statementTab !== 'planos' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printElement(
+                          statementTab === 'extrato'
+                            ? 'client-statement-printable'
+                            : 'client-debt-printable',
+                          {
+                            title: `Extrato_${statementClient.code}_${statementClient.taxId}`,
+                            documentType: 'report',
+                          }
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#5B8FBF] hover:bg-[#4A7CA9] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>Imprimir A4</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await downloadDocumentPdf(
+                          statementTab === 'extrato'
+                            ? 'client-statement-printable'
+                            : 'client-debt-printable',
+                          {
+                            title: `Extrato_${statementClient.code}_${statementClient.taxId}`,
+                            documentType: 'report',
+                          }
+                        );
+                        showToast(ok ? 'PDF descarregado com sucesso.' : 'Falha ao exportar PDF.');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#182430] border border-[#26333F] hover:bg-[#26333F] px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Baixar PDF</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStatementClient(null)}
+                  className="rounded-lg px-2.5 py-1 text-slate-400 hover:text-white hover:bg-[#182430] cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-Tabs */}
+            <div className="flex flex-wrap gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => setStatementTab('extrato')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition ${
+                  statementTab === 'extrato'
+                    ? 'bg-[#5B8FBF] text-white'
+                    : 'bg-[#182430] text-slate-400 hover:text-white border border-[#26333F]'
+                }`}
+              >
+                Extrato de Conta Corrente
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatementTab('divida')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition ${
+                  statementTab === 'divida'
+                    ? 'bg-[#5B8FBF] text-white'
+                    : 'bg-[#182430] text-slate-400 hover:text-white border border-[#26333F]'
+                }`}
+              >
+                Extrato de Dívida (Vencida vs A Vencer)
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatementTab('planos')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition ${
+                  statementTab === 'planos'
+                    ? 'bg-[#5B8FBF] text-white'
+                    : 'bg-[#182430] text-slate-400 hover:text-white border border-[#26333F]'
+                }`}
+              >
+                Planos de Pagamento ({activePlans.length})
+              </button>
+            </div>
+
+            {/* TAB A: EXTRATO DE CONTA CORRENTE (PRINTABLE) */}
+            {statementTab === 'extrato' && (
+              <div
+                id="client-statement-printable"
+                className="printable-document rounded-xl bg-white text-slate-900 p-6 space-y-5 shadow-inner"
+              >
+                <div className="flex justify-between items-start border-b border-slate-200 pb-4">
+                  <div>
+                    <div className="text-[11px] font-mono uppercase text-slate-500 font-bold">
+                      NEXXUS TRANSPORTES E LOGÍSTICA, S.A. · NIF 5417088921
+                    </div>
+                    <h4 className="text-lg font-bold text-slate-900 mt-1">
+                      Extrato de Conta Corrente de Cliente
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Cliente: <strong>{statementClient.name}</strong> ({statementClient.code}) · NIF{' '}
+                      <span className="font-mono">{statementClient.taxId}</span>
+                    </p>
+                  </div>
+                  <div className="text-right text-xs font-mono text-slate-600">
+                    <div>Emissão: {new Date().toLocaleDateString('pt-PT')}</div>
+                    <div>Prazo Contratual: {statementClient.paymentTermsDays} dias</div>
+                    <div>
+                      Limite Crédito:{' '}
+                      <strong>
+                        {Math.round(statementClient.creditLimitAoa).toLocaleString('pt-AO')} Kz
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
+                {/* KPI Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <span className="text-slate-500 block">Total Faturado</span>
+                    <strong className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                      {Math.round(activeAging.totalBilledAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <span className="text-slate-500 block">Total Recebido</span>
+                    <strong className="text-sm font-mono font-bold text-emerald-700 tabular-nums">
+                      {Math.round(activeAging.totalPaidAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <span className="text-slate-500 block">Saldo Devedor Atual</span>
+                    <strong className="text-sm font-mono font-bold text-rose-700 tabular-nums">
+                      {Math.round(activeAging.currentBalanceAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <span className="text-slate-500 block">Situação do Limite</span>
+                    <strong
+                      className={`text-sm font-mono font-bold ${
+                        activeAging.creditExceeded ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {activeAging.creditExceeded ? 'EXCEDIDO' : 'DENTRO DO LIMITE'}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                        <th className="p-2.5">Data</th>
+                        <th className="p-2.5">Documento</th>
+                        <th className="p-2.5">Descrição do Movimento</th>
+                        <th className="p-2.5 text-right">Débito (Kz)</th>
+                        <th className="p-2.5 text-right">Crédito (Kz)</th>
+                        <th className="p-2.5 text-right">Saldo Corrente</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {activeStatement.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-6 text-center text-slate-500 font-sans">
+                            Sem movimentos fiscais AGT registados para este NIF.
+                          </td>
+                        </tr>
+                      ) : (
+                        activeStatement.map((row) => (
+                          <tr key={row.id}>
+                            <td className="p-2.5 whitespace-nowrap">{row.date}</td>
+                            <td className="p-2.5 font-bold whitespace-nowrap">{row.documentNumber}</td>
+                            <td className="p-2.5 font-sans text-slate-700">{row.description}</td>
+                            <td className="p-2.5 text-right tabular-nums text-slate-900">
+                              {row.debitAoa > 0
+                                ? Math.round(row.debitAoa).toLocaleString('pt-AO')
+                                : '—'}
+                            </td>
+                            <td className="p-2.5 text-right tabular-nums text-emerald-700">
+                              {row.creditAoa > 0
+                                ? Math.round(row.creditAoa).toLocaleString('pt-AO')
+                                : '—'}
+                            </td>
+                            <td className="p-2.5 text-right font-bold tabular-nums">
+                              {Math.round(row.runningBalanceAoa).toLocaleString('pt-AO')} Kz
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB B: EXTRATO DE DÍVIDA (AGING VENCIDA VS A VENCER) */}
+            {statementTab === 'divida' && (
+              <div
+                id="client-debt-printable"
+                className="printable-document rounded-xl bg-white text-slate-900 p-6 space-y-5 shadow-inner"
+              >
+                <div className="flex justify-between items-start border-b border-slate-200 pb-4">
+                  <div>
+                    <div className="text-[11px] font-mono uppercase text-slate-500 font-bold">
+                      ANÁLISE DE ANTIGUIDADE DE SALDOS (AGING REPORT)
+                    </div>
+                    <h4 className="text-lg font-bold text-slate-900 mt-1">
+                      Extrato de Dívida — Vencida vs A Vencer
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {statementClient.name} · NIF {statementClient.taxId}
+                    </p>
+                  </div>
+                  <div className="text-right text-xs font-mono">
+                    <div>Total em Dívida:</div>
+                    <strong className="text-base text-rose-700 tabular-nums">
+                      {Math.round(activeAging.currentBalanceAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs font-mono">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                    <span className="text-emerald-700 block text-[10.5px]">A Vencer</span>
+                    <strong className="text-sm text-emerald-900 tabular-nums">
+                      {Math.round(activeAging.toDueAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                    <span className="text-amber-700 block text-[10.5px]">Vencida 1–30d</span>
+                    <strong className="text-sm text-amber-900 tabular-nums">
+                      {Math.round(activeAging.overdue1to30Aoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-orange-200 bg-orange-50 p-3">
+                    <span className="text-orange-700 block text-[10.5px]">Vencida 31–60d</span>
+                    <strong className="text-sm text-orange-900 tabular-nums">
+                      {Math.round(activeAging.overdue31to60Aoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
+                    <span className="text-rose-700 block text-[10.5px]">Vencida 61–90d</span>
+                    <strong className="text-sm text-rose-900 tabular-nums">
+                      {Math.round(activeAging.overdue61to90Aoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                  <div className="rounded-lg border border-red-300 bg-red-100 p-3">
+                    <span className="text-red-800 block text-[10.5px]">Crítica +90d</span>
+                    <strong className="text-sm text-red-900 tabular-nums">
+                      {Math.round(activeAging.overdue90PlusAoa).toLocaleString('pt-AO')} Kz
+                    </strong>
+                  </div>
+                </div>
+
+                {activeAging.creditExceeded && (
+                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>
+                      Atenção: O saldo devedor excede o limite de crédito homologado ({Math.round(activeAging.creditLimitAoa).toLocaleString('pt-AO')} Kz).
+                    </span>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                        <th className="p-2.5">Fatura AGT</th>
+                        <th className="p-2.5">Emissão</th>
+                        <th className="p-2.5">Vencimento</th>
+                        <th className="p-2.5 text-right">Atraso</th>
+                        <th className="p-2.5 text-right">Total Fatura</th>
+                        <th className="p-2.5 text-right">Pago</th>
+                        <th className="p-2.5 text-right">Saldo em Aberto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {activeAging.openInvoices.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-6 text-center text-slate-500 font-sans">
+                            Cliente sem faturas em aberto. Situação financeira regularizada.
+                          </td>
+                        </tr>
+                      ) : (
+                        activeAging.openInvoices.map((inv) => (
+                          <tr key={inv.id}>
+                            <td className="p-2.5 font-bold">{inv.documentNumber}</td>
+                            <td className="p-2.5">{inv.issueDate}</td>
+                            <td className="p-2.5">{inv.dueDate}</td>
+                            <td className="p-2.5 text-right">
+                              {inv.daysOverdue > 0 ? (
+                                <span className="text-rose-700 font-bold">{inv.daysOverdue} dias</span>
+                              ) : (
+                                <span className="text-emerald-700">A vencer</span>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-right tabular-nums">
+                              {Math.round(inv.totalAoa).toLocaleString('pt-AO')} Kz
+                            </td>
+                            <td className="p-2.5 text-right tabular-nums text-emerald-700">
+                              {Math.round(inv.paidAoa).toLocaleString('pt-AO')} Kz
+                            </td>
+                            <td className="p-2.5 text-right font-bold tabular-nums text-rose-700">
+                              {Math.round(inv.openAoa).toLocaleString('pt-AO')} Kz
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB C: PLANOS DE PAGAMENTO PARCELADOS */}
+            {statementTab === 'planos' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+                <form
+                  onSubmit={handleCreatePaymentPlan}
+                  className="lg:col-span-5 rounded-xl border border-[#26333F] bg-[#182430] p-4 space-y-3"
+                >
+                  <h4 className="font-bold text-white flex items-center gap-2 border-b border-[#26333F] pb-2">
+                    <CalendarClock className="h-4 w-4 text-[#5B8FBF]" />
+                    Novo Acordo / Plano Parcelado
+                  </h4>
+
+                  <div>
+                    <label className="text-slate-400 block mb-1">Valor a Parcelar (Kz)</label>
+                    <input
+                      type="number"
+                      step="10000"
+                      value={planForm.totalDebtAoa}
+                      onChange={(e) =>
+                        setPlanForm({ ...planForm, totalDebtAoa: Number(e.target.value) })
+                      }
+                      className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-emerald-300 font-mono font-bold"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-slate-400 block mb-1">N.º Prestações</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={planForm.installmentsCount}
+                        onChange={(e) =>
+                          setPlanForm({
+                            ...planForm,
+                            installmentsCount: Math.max(1, Number(e.target.value)),
+                          })
+                        }
+                        className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Periodicidade</label>
+                      <select
+                        value={planForm.frequency}
+                        onChange={(e) =>
+                          setPlanForm({
+                            ...planForm,
+                            frequency: e.target.value as 'MENSAL' | 'QUINZENAL',
+                          })
+                        }
+                        className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                      >
+                        <option value="MENSAL">Mensal (30d)</option>
+                        <option value="QUINZENAL">Quinzenal (15d)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-slate-400 block mb-1">Data 1.ª Prestação</label>
+                    <input
+                      type="date"
+                      value={planForm.startDate}
+                      onChange={(e) => setPlanForm({ ...planForm, startDate: e.target.value })}
+                      className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-slate-400 block mb-1">Observações do Acordo</label>
+                    <input
+                      type="text"
+                      value={planForm.notes}
+                      onChange={(e) => setPlanForm({ ...planForm, notes: e.target.value })}
+                      className="w-full rounded border border-[#26333F] bg-[#0B1119] px-3 py-2 text-white"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-[#5B8FBF] hover:bg-[#4A7CA9] py-2 font-bold text-white cursor-pointer"
+                  >
+                    Gerar Cronograma de Prestações
+                  </button>
+                </form>
+
+                <div className="lg:col-span-7 space-y-3">
+                  {activePlans.length === 0 ? (
+                    <div className="rounded-xl border border-[#26333F] bg-[#182430] p-8 text-center text-slate-400">
+                      Nenhum plano de pagamento parcelado criado para este cliente.
+                    </div>
+                  ) : (
+                    activePlans.map((plan) => (
+                      <div
+                        key={plan.id}
+                        className="rounded-xl border border-[#26333F] bg-[#182430] p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between border-b border-[#26333F] pb-2">
+                          <div>
+                            <strong className="text-white">
+                              Acordo {plan.installmentsCount}x ({plan.frequency})
+                            </strong>
+                            <div className="text-[11px] text-slate-400">{plan.notes}</div>
+                          </div>
+                          <div className="text-right font-mono">
+                            <span className="text-emerald-400 font-bold block">
+                              {Math.round(plan.totalDebtAoa).toLocaleString('pt-AO')} Kz
+                            </span>
+                            <span className="text-[10px] text-slate-400">{plan.status}</span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 font-mono">
+                          {plan.installments.map((inst) => (
+                            <div
+                              key={inst.number}
+                              className="flex items-center justify-between rounded border border-[#26333F] bg-[#0B1119] px-3 py-2"
+                            >
+                              <div>
+                                <span className="text-white font-bold">
+                                  Parcela #{inst.number}
+                                </span>
+                                <span className="text-slate-400 ml-2">Venc: {inst.dueDate}</span>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <strong className="text-sky-300 tabular-nums">
+                                  {Math.round(inst.amountAoa).toLocaleString('pt-AO')} Kz
+                                </strong>
+                                {inst.status === 'PAGO' ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                    Pago ({inst.bankRef})
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePayInstallment(plan.id, inst.number)}
+                                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-sans font-bold cursor-pointer"
+                                  >
+                                    Liquidar Parcela
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

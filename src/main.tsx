@@ -9,17 +9,38 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>,
 );
 
-// Register PWA Service Worker for offline capability and native install
+// Register PWA Service Worker only in production; in dev unregister stale SWs so Vite chunks stay consistent
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  const registerSW = () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.debug('ServiceWorker notice:', err);
-    });
-  };
-  if (document.readyState === 'complete') {
-    registerSW();
+  if ((import.meta as any).env?.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        for (const registration of registrations) {
+          registration.unregister().catch(() => {});
+        }
+      })
+      .catch(() => {});
+    if ('caches' in window) {
+      caches
+        .keys()
+        .then((keys) => {
+          for (const key of keys) {
+            caches.delete(key).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   } else {
-    window.addEventListener('load', registerSW);
+    const registerSW = () => {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.debug('ServiceWorker notice:', err);
+      });
+    };
+    if (document.readyState === 'complete') {
+      registerSW();
+    } else {
+      window.addEventListener('load', registerSW);
+    }
   }
 }
 

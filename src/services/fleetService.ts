@@ -392,6 +392,8 @@ export class FleetService {
   }
 
   public async addVehicle(data: Partial<Vehicle>): Promise<Vehicle> {
+    const tankCap = data.tankCapacityLiters || 600;
+    const fuelLiters = data.currentFuelLiters ?? Math.round(tankCap * 0.75);
     const newVehicle: Vehicle = {
       id: `veh-${Date.now()}`,
       plate: data.plate || '00-AA-00',
@@ -399,16 +401,43 @@ export class FleetService {
       type: data.type || 'Trator',
       year: data.year || new Date().getFullYear(),
       currentOdometerKm: data.currentOdometerKm || 0,
-      status: 'disponivel',
+      status: data.status || 'disponivel',
       inspectionDueDate: data.inspectionDueDate || '2027-12-31',
       insuranceDueDate: data.insuranceDueDate || '2027-12-31',
       fuelType: data.fuelType || 'Diesel B7',
-      tankCapacityLiters: data.tankCapacityLiters || 600,
-      currentFuelLiters: data.currentFuelLiters || 450,
-      fuelLevelPercent: 75,
-      checklistApproved: true,
+      tankCapacityLiters: tankCap,
+      currentFuelLiters: fuelLiters,
+      fuelLevelPercent: Math.round((fuelLiters / (tankCap || 1)) * 100),
+      checklistApproved: data.checklistApproved ?? true,
+      ownershipType: data.ownershipType || 'PROPRIA',
+      leasingEntity: data.leasingEntity,
+      leasingContractRef: data.leasingContractRef,
+      leasingMonthlyAoa: data.leasingMonthlyAoa,
+      leasingDueDate: data.leasingDueDate,
+      transportLicenseNumber: data.transportLicenseNumber,
+      transportLicenseDueDate: data.transportLicenseDueDate,
+      insuranceCompany: data.insuranceCompany,
+      insurancePolicyNumber: data.insurancePolicyNumber,
+      insuranceAnnualAoa: data.insuranceAnnualAoa,
+      accidentDetails: data.accidentDetails,
     };
     return db.saveVehicle(newVehicle);
+  }
+
+  public async updateVehicle(vehicleId: string, patch: Partial<Vehicle>): Promise<Vehicle> {
+    const vehicles = await db.getVehicles();
+    const existing = vehicles.find((v) => v.id === vehicleId);
+    if (!existing) throw new Error('Viatura não encontrada na frota.');
+
+    const updated: Vehicle = {
+      ...existing,
+      ...patch,
+      checklistApproved:
+        patch.status === 'manutencao' || patch.status === 'acidentada_ald' || patch.status === 'imobilizada'
+          ? false
+          : patch.checklistApproved ?? existing.checklistApproved,
+    };
+    return db.saveVehicle(updated);
   }
 
   public async getChecklists(): Promise<PreTripChecklist[]> {

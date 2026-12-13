@@ -31,6 +31,11 @@ import {
   Disc,
   Compass,
   Boxes,
+  Package,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ClipboardList,
+  Building2,
 } from 'lucide-react';
 import { MODULES, CLUSTERS, GOVERNANCE_NODE } from '../data/modulesData';
 import { isModuleAllowedForUser } from '../data/usersData';
@@ -62,7 +67,7 @@ import { AppMotoristaStation } from './workbench/AppMotoristaStation';
 import { GpsStation } from './workbench/GpsStation';
 import { FrotaStation } from './workbench/FrotaStation';
 import { ManutencaoStation } from './workbench/ManutencaoStation';
-import { ArmazemStation } from './workbench/ArmazemStation';
+import { ArmazemStation, ArmazemTab } from './workbench/ArmazemStation';
 import { ChecklistStation } from './workbench/ChecklistStation';
 import { PneusStation } from './workbench/PneusStation';
 import { CombustivelStation } from './workbench/CombustivelStation';
@@ -99,8 +104,9 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
   const [checklists, setChecklists] = useState<PreTripChecklist[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [rhTab, setRhTab] = useState<RHStationTab>('MOTORISTAS_COMPLIANCE');
-  const [financeTab, setFinanceTab] = useState<'overview' | 'issuer' | 'iva_caixa' | 'tesouraria_7d' | 'dre_fretes' | 'contingency' | 'saft' | 'preview'>('overview');
-  const [combustivelSubView, setCombustivelSubView] = useState<'REGISTOS' | 'ANTI_THEFT' | 'THREE_WAY_MATCH'>('REGISTOS');
+  const [armazemTab, setArmazemTab] = useState<ArmazemTab>('fundacao');
+  const [financeTab, setFinanceTab] = useState<'overview' | 'issuer' | 'iva_caixa' | 'tesouraria_7d' | 'dre_fretes' | 'liquidacao_real' | 'contas_pagar' | 'subcontratados_b2b' | 'contingency' | 'saft' | 'preview'>('overview');
+  const [combustivelSubView, setCombustivelSubView] = useState<'REGISTOS' | 'ANTI_THEFT' | 'THREE_WAY_MATCH' | 'DESPESAS_CIRCULACAO'>('REGISTOS');
   const [notification, setNotification] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
@@ -135,6 +141,21 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
         setCombustivelSubView('ANTI_THEFT');
       } else if (initialSubTab === 'conciliacao') {
         setCombustivelSubView('THREE_WAY_MATCH');
+      } else if (initialSubTab === 'despesas' || initialSubTab === 'DESPESAS_CIRCULACAO') {
+        setCombustivelSubView('DESPESAS_CIRCULACAO');
+      } else if (
+        initialSubTab === 'fundacao' ||
+        initialSubTab === 'operacoes_etapa3' ||
+        initialSubTab === 'outbound_etapa4' ||
+        initialSubTab === 'analytics_etapa5' ||
+        initialSubTab === 'catalogo' ||
+        initialSubTab === 'entradas' ||
+        initialSubTab === 'saidas' ||
+        initialSubTab === 'cmms_financeiro' ||
+        initialSubTab === 'inventario' ||
+        initialSubTab === 'fornecedores'
+      ) {
+        setArmazemTab(initialSubTab);
       }
     }
   }, [initialSubTab]);
@@ -170,12 +191,30 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
     } else if (target === 'proforma:dre') {
       setFinanceTab('dre_fretes');
       onNavigateModule('proforma');
+    } else if (target === 'proforma:liquidacao_real') {
+      setFinanceTab('liquidacao_real');
+      onNavigateModule('proforma');
+    } else if (target === 'proforma:contas_pagar') {
+      setFinanceTab('contas_pagar');
+      onNavigateModule('proforma');
+    } else if (target === 'proforma:subcontratados_b2b') {
+      setFinanceTab('subcontratados_b2b');
+      onNavigateModule('proforma');
     } else if (target === 'combustivel:anti_furto') {
       setCombustivelSubView('ANTI_THEFT');
       onNavigateModule('combustivel');
     } else if (target === 'combustivel:conciliacao') {
       setCombustivelSubView('THREE_WAY_MATCH');
       onNavigateModule('combustivel');
+    } else if (target === 'combustivel:despesas') {
+      setCombustivelSubView('DESPESAS_CIRCULACAO');
+      onNavigateModule('combustivel');
+    } else if (target.startsWith('armazem:')) {
+      const sub = target.split(':')[1] as ArmazemTab;
+      if (['fundacao', 'operacoes_etapa3', 'outbound_etapa4', 'analytics_etapa5', 'catalogo', 'entradas', 'saidas', 'cmms_financeiro', 'inventario', 'fornecedores'].includes(sub)) {
+        setArmazemTab(sub);
+      }
+      onNavigateModule('armazem');
     } else {
       onNavigateModule(target as any);
     }
@@ -326,9 +365,22 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
   const isCoreAllowed = isModuleAllowedForUser(currentUser, 'core');
 
   // ---------------------------------------------------------------------------
-  // 5 PÓLOS OPERACIONAIS DO SISTEMA NEXXUS
-  // Simplificação: Ficam apenas os Pólos; os módulos/cores aparecem ao escolher o Pólo.
+  // 6 PÓLOS OPERACIONAIS DO SISTEMA NEXXUS
+  // Simplificação: Ficam apenas os Pólos; os módulos/áreas aparecem ao escolher o Pólo.
   // ---------------------------------------------------------------------------
+  const ARMAZEM_SUB_SECTIONS: { id: ArmazemTab; shortName: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'fundacao', shortName: 'Fundação WMS', icon: Boxes },
+    { id: 'operacoes_etapa3', shortName: 'Recepção & Putaway', icon: ClipboardList },
+    { id: 'outbound_etapa4', shortName: 'Picking & Entregas', icon: Truck },
+    { id: 'analytics_etapa5', shortName: 'KPIs & PDA', icon: BarChart3 },
+    { id: 'catalogo', shortName: 'Catálogo & Stock', icon: Package },
+    { id: 'entradas', shortName: 'Entradas & Compras', icon: ArrowDownLeft },
+    { id: 'saidas', shortName: 'Saídas CMMS', icon: ArrowUpRight },
+    { id: 'cmms_financeiro', shortName: 'Custos & DRE', icon: DollarSign },
+    { id: 'inventario', shortName: 'Inventário', icon: ClipboardList },
+    { id: 'fornecedores', shortName: 'Fornecedores', icon: Building2 },
+  ];
+
   const POLOS_DEFINITIONS = [
     {
       id: 'comercial',
@@ -376,10 +428,23 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
       modules: [
         { id: 'frota', name: 'Gestão de Frota & Activos', shortName: 'Gestão de Frota', icon: Truck },
         { id: 'manutencao', name: 'CMMS — Manutenção de Pesados', shortName: 'CMMS Oficina', icon: Wrench },
-        { id: 'armazem', name: 'Armazém Central & WMS', shortName: 'Armazém & WMS', icon: Boxes },
         { id: 'checklist', name: 'Checklist Pré-Viagem', shortName: 'Checklist 360°', icon: CheckCircle2 },
         { id: 'combustivel', name: 'Combustível & Posto', shortName: 'Combustível & Posto', icon: Fuel },
         { id: 'pneus', name: 'Gestão de Pneus RFID', shortName: 'Pneus RFID', icon: Disc },
+      ],
+    },
+    {
+      id: 'armazem',
+      title: 'Armazém Central & WMS',
+      shortTitle: 'Armazém & WMS',
+      icon: Boxes,
+      color: '#06B6D4',
+      accentBorder: 'border-cyan-500/50',
+      accentBg: 'bg-cyan-500/15 text-cyan-300',
+      accentText: 'text-cyan-400',
+      pillActive: 'bg-cyan-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20',
+      modules: [
+        { id: 'armazem', name: 'Armazém Central & WMS', shortName: 'Armazém & WMS', icon: Boxes },
       ],
     },
     {
@@ -584,11 +649,12 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
           </div>
         </div>
 
-        {/* Nível 1: Os 5 Pólos do Sistema (Simplificado — Ficam apenas os Pólos) */}
+        {/* Nível 1: Os 6 Pólos do Sistema (Simplificado — Ficam apenas os Pólos) */}
         <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-mono scrollbar-none pb-0.5">
           {authorizedPolos.map((polo) => {
             const isPoloActive = currentPolo.id === polo.id;
             const PoloIcon = polo.icon;
+            const badgeCount = polo.id === 'armazem' ? ARMAZEM_SUB_SECTIONS.length : polo.allowedModules.length;
             return (
               <button
                 key={polo.id}
@@ -604,39 +670,66 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
                 <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
                   isPoloActive ? 'bg-white/10 text-white' : 'bg-[#1C222E] text-slate-400'
                 }`}>
-                  {polo.allowedModules.length}
+                  {badgeCount}
                 </span>
               </button>
             );
           })}
         </div>
 
-        {/* Nível 2: Módulos do Pólo Selecionado (Aparecem quando o Pólo é escolhido) */}
+        {/* Nível 2: Módulos/Áreas do Pólo Selecionado (Aparecem quando o Pólo é escolhido) */}
         <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-[#1E232B] scrollbar-thin">
           <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 shrink-0 hidden md:inline">
-            Módulos de {currentPolo.shortTitle}:
+            {currentPolo.id === 'armazem' ? 'Áreas de Armazém & WMS:' : `Módulos de ${currentPolo.shortTitle}:`}
           </span>
-          {currentPoloModules.map((mod) => {
-            const isActive = activeModuleId === mod.id;
-            const ModIcon = mod.icon;
-            return (
-              <button
-                key={mod.id}
-                onClick={() => onNavigateModule(mod.id as any)}
-                className={`flex-shrink-0 rounded-lg px-3 py-1.5 transition text-[11px] font-mono cursor-pointer flex items-center gap-2 ${
-                  isActive
-                    ? currentPolo.pillActive
-                    : 'bg-[#161920] border border-[#232934] text-slate-300 hover:text-white hover:bg-[#1D2330]'
-                }`}
-              >
-                <ModIcon className={`h-3.5 w-3.5 ${isActive ? 'text-slate-950' : 'text-slate-400'}`} />
-                <span className={isActive ? 'font-bold' : 'font-medium'}>{mod.shortName}</span>
-                {isActive && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-slate-950 animate-pulse" />
-                )}
-              </button>
-            );
-          })}
+          {currentPolo.id === 'armazem'
+            ? ARMAZEM_SUB_SECTIONS.map((sec) => {
+                const isActive = activeModuleId === 'armazem' && armazemTab === sec.id;
+                const SecIcon = sec.icon;
+                return (
+                  <button
+                    key={sec.id}
+                    onClick={() => {
+                      setArmazemTab(sec.id);
+                      if (activeModuleId !== 'armazem') {
+                        onNavigateModule('armazem');
+                      }
+                    }}
+                    className={`flex-shrink-0 rounded-lg px-3 py-1.5 transition text-[11px] font-mono cursor-pointer flex items-center gap-2 ${
+                      isActive
+                        ? currentPolo.pillActive
+                        : 'bg-[#161920] border border-[#232934] text-slate-300 hover:text-white hover:bg-[#1D2330]'
+                    }`}
+                  >
+                    <SecIcon className={`h-3.5 w-3.5 ${isActive ? 'text-slate-950' : 'text-cyan-400'}`} />
+                    <span className={isActive ? 'font-bold' : 'font-medium'}>{sec.shortName}</span>
+                    {isActive && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-slate-950 animate-pulse" />
+                    )}
+                  </button>
+                );
+              })
+            : currentPoloModules.map((mod) => {
+                const isActive = activeModuleId === mod.id;
+                const ModIcon = mod.icon;
+                return (
+                  <button
+                    key={mod.id}
+                    onClick={() => onNavigateModule(mod.id as any)}
+                    className={`flex-shrink-0 rounded-lg px-3 py-1.5 transition text-[11px] font-mono cursor-pointer flex items-center gap-2 ${
+                      isActive
+                        ? currentPolo.pillActive
+                        : 'bg-[#161920] border border-[#232934] text-slate-300 hover:text-white hover:bg-[#1D2330]'
+                    }`}
+                  >
+                    <ModIcon className={`h-3.5 w-3.5 ${isActive ? 'text-slate-950' : 'text-slate-400'}`} />
+                    <span className={isActive ? 'font-bold' : 'font-medium'}>{mod.shortName}</span>
+                    {isActive && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-slate-950 animate-pulse" />
+                    )}
+                  </button>
+                );
+              })}
         </div>
       </div>
 
@@ -809,6 +902,8 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
             onNavigateModule={handleInternalNavigate}
             showToast={showToast}
             currentUser={currentUser}
+            initialTab={armazemTab}
+            onTabChange={setArmazemTab}
           />
         )}
 
@@ -837,6 +932,8 @@ export const OperationalWorkbench: React.FC<OperationalWorkbenchProps> = ({
           <CombustivelStation
             vehicles={vehicles}
             fuelRecords={fuelRecords}
+            drivers={drivers}
+            orders={orders}
             onRefresh={loadData}
             onNavigateModule={handleInternalNavigate}
             showToast={showToast}

@@ -311,6 +311,89 @@
         "status": { "type": "string" }
       },
       "required": ["id", "timestamp", "actionType", "summary", "status"]
+    },
+    "routesPricing": {
+      "title": "Client Contractual Routes & Freight Table",
+      "description": "Pre-registered client routes with agreed tariffs, driver bonus, and 2nd 20ft container rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "routeCode": { "type": "string" },
+        "clientTaxId": { "type": "string" },
+        "originCity": { "type": "string" },
+        "destinationCity": { "type": "string" },
+        "defaultFreightAoa": { "type": "number" }
+      },
+      "required": ["id", "routeCode", "originCity", "destinationCity"]
+    },
+    "subcontractors": {
+      "title": "Subcontractor Transport Partners",
+      "description": "External third-party hauliers and banking coordinates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "taxId": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "code", "name", "taxId"]
+    },
+    "subcontractorPayables": {
+      "title": "Back-to-Back Subcontractor Payables",
+      "description": "Subcontractor payment obligations unlocked only upon client invoice settlement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "referenceCode": { "type": "string" },
+        "subcontractorId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "netPayableAoa": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "referenceCode", "subcontractorId", "status"]
+    },
+    "clientPaymentPlans": {
+      "title": "Client Debt Payment Plans",
+      "description": "Installment recovery schedules for overdue client receivables",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "clientId": { "type": "string" },
+        "totalDebtAoa": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "clientId", "totalDebtAoa", "status"]
+    },
+    "supplierPayables": {
+      "title": "Supplier Accounts Payable",
+      "description": "Vendor invoices from WMS and Workshop supporting partial payments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "payableNumber": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "totalAmountAoa": { "type": "number" },
+        "remainingAmountAoa": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "payableNumber", "supplierName", "status"]
+    },
+    "circulationExpenses": {
+      "title": "Road Circulation Expenses",
+      "description": "Unified road circulation expenses (fuel, tolls, breakdowns, fines, meals) with OCR support",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "expenseNumber": { "type": "string" },
+        "date": { "type": "string" },
+        "category": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "vehiclePlate": { "type": "string" },
+        "amountAoa": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "expenseNumber", "category", "vehicleId", "amountAoa", "status"]
     }
   },
   "firestore": {
@@ -401,6 +484,30 @@
     "/directorAiActions/{actionId}": {
       "schema": "directorAiActions",
       "description": "Audit trails of all AI mutations and interventions"
+    },
+    "/routesPricing/{routeId}": {
+      "schema": "routesPricing",
+      "description": "Client contractual routes and freight pricing table"
+    },
+    "/subcontractors/{subcontractorId}": {
+      "schema": "subcontractors",
+      "description": "External subcontractor transport partners"
+    },
+    "/subcontractorPayables/{payableId}": {
+      "schema": "subcontractorPayables",
+      "description": "Back-to-back subcontractor payables"
+    },
+    "/clientPaymentPlans/{planId}": {
+      "schema": "clientPaymentPlans",
+      "description": "Installment payment plans for client receivables"
+    },
+    "/supplierPayables/{payableId}": {
+      "schema": "supplierPayables",
+      "description": "Vendor accounts payable supporting partial settlements"
+    },
+    "/circulationExpenses/{expenseId}": {
+      "schema": "circulationExpenses",
+      "description": "Road circulation expenses and OCR receipts"
     }
   }
 }

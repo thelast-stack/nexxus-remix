@@ -43,6 +43,23 @@ import {
 } from '../../types';
 import { warehouseService } from '../../services/warehouseService';
 import { formatDateDMY, formatDateTimeDMY } from '../../utils/dateUtils';
+import { WmsFoundationPanel } from './wms/WmsFoundationPanel';
+import { WmsInboundOpsPanel } from './wms/WmsInboundOpsPanel';
+import { WmsOutboundOpsPanel } from './wms/WmsOutboundOpsPanel';
+import { WmsAnalyticsMobilePanel } from './wms/WmsAnalyticsMobilePanel';
+import { DepartmentPurchaseBar } from './wms/PurchaseRequestTracker';
+
+export type ArmazemTab =
+  | 'fundacao'
+  | 'operacoes_etapa3'
+  | 'outbound_etapa4'
+  | 'analytics_etapa5'
+  | 'catalogo'
+  | 'entradas'
+  | 'saidas'
+  | 'cmms_financeiro'
+  | 'inventario'
+  | 'fornecedores';
 
 interface ArmazemStationProps {
   vehicles?: Vehicle[];
@@ -51,10 +68,9 @@ interface ArmazemStationProps {
   onNavigateModule?: (id: string, subTab?: string) => void;
   showToast?: (msg: string) => void;
   currentUser?: NexxusUser | null;
-  initialTab?: 'catalogo' | 'entradas' | 'saidas' | 'cmms_financeiro' | 'inventario' | 'fornecedores';
+  initialTab?: ArmazemTab;
+  onTabChange?: (tab: ArmazemTab) => void;
 }
-
-type ArmazemTab = 'catalogo' | 'entradas' | 'saidas' | 'cmms_financeiro' | 'inventario' | 'fornecedores';
 
 export const ArmazemStation: React.FC<ArmazemStationProps> = ({
   vehicles = [],
@@ -63,9 +79,21 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
   onNavigateModule,
   showToast = (_msg: string) => {},
   currentUser,
-  initialTab = 'catalogo',
+  initialTab = 'fundacao',
+  onTabChange,
 }) => {
   const [activeTab, setActiveTab] = useState<ArmazemTab>(initialTab);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  const handleSelectTab = (tab: ArmazemTab) => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
 
   // Estados principais do Armazém
   const [items, setItems] = useState<WarehouseItem[]>(() => warehouseService.getItems());
@@ -200,22 +228,23 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
 
   return (
     <div className="space-y-6">
+      <DepartmentPurchaseBar department="ARMAZEM" showToast={showToast} />
       {/* 1. Header Executivo do Armazém Central & WMS */}
       <div className="rounded-2xl border border-[#232F3E] bg-[#101720] p-6 shadow-xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-bl from-emerald-500/10 via-sky-500/5 to-transparent rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
+        <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-bl from-cyan-500/10 via-sky-500/5 to-transparent rounded-full blur-3xl pointer-events-none -mr-20 -mt-20"></div>
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#1E2938] pb-5">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2.5">
-              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                Pólo Frota &amp; Oficina CMMS • Gestão de Peças OEM
+              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                Pólo Independente • Armazém Central &amp; WMS
               </span>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono text-slate-400 bg-slate-800/80 border border-slate-700/60">
                 Base Logística Viana (Luanda)
               </span>
             </div>
             <h1 className="text-2xl font-black text-white tracking-tight flex items-center gap-3">
-              <Boxes className="h-7 w-7 text-emerald-400" />
+              <Boxes className="h-7 w-7 text-cyan-400" />
               <span>Armazém Central &amp; WMS Industrial</span>
             </h1>
             <p className="text-xs text-slate-400 max-w-3xl leading-relaxed">
@@ -337,6 +366,10 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
         {/* 3. Navegação por Abas do Armazém */}
         <div className="flex items-center gap-1.5 overflow-x-auto pt-5 mt-4 border-t border-[#1C2634] text-xs font-mono scrollbar-thin">
           {[
+            { id: 'fundacao' as const, label: '0. Fundação WMS (Multicategoria & LPN)', icon: Sparkles, badge: 'PRO' },
+            { id: 'operacoes_etapa3' as const, label: '0B. Recepção Cega, Putaway & FEFO', icon: ShieldCheck, badge: 'E3' },
+            { id: 'outbound_etapa4' as const, label: '0C. Picking, Ondas VOR & Entregas', icon: Truck, badge: 'E4' },
+            { id: 'analytics_etapa5' as const, label: '0D. KPIs, Terminal Móvel & Auditoria', icon: TrendingUp, badge: 'E5' },
             { id: 'catalogo' as const, label: '1. Catálogo & Níveis de Stock', icon: Layers, badge: `${items.length}` },
             { id: 'entradas' as const, label: '2. Registo de Entradas & Compras', icon: ArrowDownLeft, badge: `${movements.filter(m => m.type === 'ENTRADA').length}` },
             { id: 'saidas' as const, label: '3. Saídas & Requisições CMMS', icon: Wrench, badge: `${movements.filter(m => m.type === 'SAIDA').length}` },
@@ -350,14 +383,14 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleSelectTab(tab.id)}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition cursor-pointer whitespace-nowrap ${
                   isActive
-                    ? 'bg-emerald-500 text-slate-950 font-bold shadow-md shadow-emerald-500/20'
+                    ? 'bg-cyan-500 text-slate-950 font-bold shadow-md shadow-cyan-500/20'
                     : 'bg-[#141C26] border border-[#222E3E] text-slate-300 hover:text-white hover:bg-[#1A2534]'
                 }`}
               >
-                <Icon className={`h-4 w-4 ${isActive ? 'text-slate-950' : 'text-emerald-400'}`} />
+                <Icon className={`h-4 w-4 ${isActive ? 'text-slate-950' : 'text-cyan-400'}`} />
                 <span>{tab.label}</span>
                 {tab.badge && (
                   <span
@@ -373,6 +406,26 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
           })}
         </div>
       </div>
+
+      {/* =========================================================================
+          ABA 0: FUNDAÇÃO WMS MULTICATEGORIA (UOM, MAPA FÍSICO, SEGREGAÇÃO & LPNs)
+          ========================================================================= */}
+      {activeTab === 'fundacao' && <WmsFoundationPanel showToast={showToast} />}
+
+      {/* =========================================================================
+          ABA 0B: ETAPA 3 — RECEPÇÃO CEGA, PUTAWAY DIRIGIDO, LOTES FEFO & REPOSIÇÃO
+          ========================================================================= */}
+      {activeTab === 'operacoes_etapa3' && <WmsInboundOpsPanel showToast={showToast} />}
+
+      {/* =========================================================================
+          ABA 0C: ETAPA 4 — PICKING INTELIGENTE, ONDAS VOR, PACKING & LOGÍSTICA REVERSA
+          ========================================================================= */}
+      {activeTab === 'outbound_etapa4' && <WmsOutboundOpsPanel showToast={showToast} />}
+
+      {/* =========================================================================
+          ABA 0D: ETAPA 5 — KPIs EXECUTIVOS, TERMINAL MÓVEL (PDA) & VALIDAÇÃO A–J
+          ========================================================================= */}
+      {activeTab === 'analytics_etapa5' && <WmsAnalyticsMobilePanel showToast={showToast} />}
 
       {/* =========================================================================
           ABA 1: CATÁLOGO DE ARTIGOS & NÍVEIS DE STOCK
@@ -817,7 +870,7 @@ export const ArmazemStation: React.FC<ArmazemStationProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onNavigateModule('proforma', 'cmms_custos')}
+                      onClick={() => onNavigateModule('proforma:dre')}
                       className="px-3 py-1.5 rounded-lg bg-[#182430] hover:bg-[#202E3D] border border-[#26333F] text-slate-200 font-bold text-xs transition cursor-pointer flex items-center gap-1.5"
                     >
                       <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
@@ -1656,12 +1709,12 @@ const ModalAjusteInventario: React.FC<ModalAjusteInventarioProps> = ({
   onClose,
   onSuccess,
 }) => {
-  if (!item) return null;
-
-  const [physicalCount, setPhysicalCount] = useState(item.currentStock);
+  const [physicalCount, setPhysicalCount] = useState(item?.currentStock ?? 0);
   const [reason, setReason] = useState('Contagem física periódica mensal no corredor.');
   const [registeredBy, setRegisteredBy] = useState(currentUser?.name || 'Mateus Kiala (Auditor de Armazém)');
   const [error, setError] = useState<string | null>(null);
+
+  if (!item) return null;
 
   const variance = physicalCount - item.currentStock;
   const varianceValueAoa = Math.abs(variance) * item.averageUnitCostAoa;

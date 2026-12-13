@@ -7,6 +7,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { EdgeTTS } from 'node-edge-tts';
+import { wmsRouter } from './src/server/wmsRouter.ts';
 
 dotenv.config();
 
@@ -139,9 +140,44 @@ app.post('/api/tts', async (req, res) => {
 });
 
 // =========================================================================
-// API DE SINCRONIZAÇÃO DE MENSAGENS EM TEMPO REAL (CROSS-DEVICE SYNC)
+// API DE SINCRONIZAÇÃO DE MENSAGENS EM TEMPO REAL (PERSISTÊNCIA DURÁVEL EM DISCO — A.3)
 // =========================================================================
+const MESSAGES_DATA_DIR = path.join(process.cwd(), '.data');
+const MESSAGES_STORE_FILE = path.join(MESSAGES_DATA_DIR, 'messages_store.json');
 const serverMessagesMap = new Map<string, any>();
+
+function loadPersistedMessages() {
+  try {
+    if (!fs.existsSync(MESSAGES_STORE_FILE)) return;
+    const raw = fs.readFileSync(MESSAGES_STORE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const m of parsed) {
+        if (m && m.id) serverMessagesMap.set(m.id, m);
+      }
+    }
+  } catch (err) {
+    console.warn('Aviso ao carregar histórico persistido de mensagens:', err);
+  }
+}
+
+function flushMessagesToDisk() {
+  try {
+    if (!fs.existsSync(MESSAGES_DATA_DIR)) {
+      fs.mkdirSync(MESSAGES_DATA_DIR, { recursive: true });
+    }
+    const list = Array.from(serverMessagesMap.values())
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+      .slice(-1000);
+    const tmpFile = `${MESSAGES_STORE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(list, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, MESSAGES_STORE_FILE);
+  } catch (err) {
+    console.warn('Aviso ao gravar histórico de mensagens em disco:', err);
+  }
+}
+
+loadPersistedMessages();
 
 // Obter todas as mensagens atualizadas
 app.get('/api/messages', (req, res) => {
@@ -167,26 +203,33 @@ app.post('/api/messages/send', (req, res) => {
   if (!cleanMsg.readBy) cleanMsg.readBy = [cleanMsg.senderId];
 
   serverMessagesMap.set(cleanMsg.id, cleanMsg);
+  flushMessagesToDisk();
   res.json({ success: true, message: cleanMsg });
 });
 
 // Sincronizar lote de mensagens entre clientes
 app.post('/api/messages/sync', (req, res) => {
   const { messages = [] } = req.body || {};
+  let dirty = false;
   if (Array.isArray(messages)) {
     for (const m of messages) {
       if (m && m.id) {
         const existing = serverMessagesMap.get(m.id);
         if (!existing) {
           serverMessagesMap.set(m.id, m);
+          dirty = true;
         } else {
           // Mesclar leituras
           const readBy = Array.from(new Set([...(existing.readBy || []), ...(m.readBy || [])]));
-          serverMessagesMap.set(m.id, { ...existing, ...m, readBy });
+          if (readBy.length !== (existing.readBy || []).length) {
+            serverMessagesMap.set(m.id, { ...existing, ...m, readBy });
+            dirty = true;
+          }
         }
       }
     }
   }
+  if (dirty) flushMessagesToDisk();
   const list = Array.from(serverMessagesMap.values()).sort(
     (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   );
@@ -196,6 +239,7 @@ app.post('/api/messages/sync', (req, res) => {
 // Marcar mensagens como lidas
 app.post('/api/messages/read', (req, res) => {
   const { messageIds = [], userId } = req.body || {};
+  let dirty = false;
   if (Array.isArray(messageIds) && userId) {
     for (const id of messageIds) {
       const existing = serverMessagesMap.get(id);
@@ -206,10 +250,12 @@ app.post('/api/messages/read', (req, res) => {
             ...existing,
             readBy: [...readBy, userId],
           });
+          dirty = true;
         }
       }
     }
   }
+  if (dirty) flushMessagesToDisk();
   res.json({ success: true });
 });
 
@@ -830,6 +876,105 @@ Se desejar aplicar qualquer ajuste à operação (como aumentar ou reduzir tarif
     res.status(500).json({ error: error.message || 'Erro interno de raciocínio' });
   }
 });
+
+// =========================================================================
+// API DE LEITURA DE FATURAS & TALÕES DE CIRCULAÇÃO (OCR ESTRUTURADO)
+// =========================================================================
+app.post('/api/ocr/receipt', async (req, res) => {
+  try {
+    const { imageBase64, mimeType = 'image/jpeg', rawText = '', fileName = '' } = req.body || {};
+
+    const gemini = getGeminiClient();
+    if (gemini && imageBase64 && Date.now() >= quotaDepletedUntil) {
+      try {
+        const cleanB64 = String(imageBase64).replace(/^data:[^;]+;base64,/, '');
+        const ocrPrompt = `Analise este talão/fatura de despesa rodoviária em Angola e devolva APENAS JSON válido sem markdown com exatamente as chaves:
+{
+  "supplierName": "nome do posto/fornecedor",
+  "receiptNumber": "número da fatura ou talão",
+  "date": "YYYY-MM-DD",
+  "category": "COMBUSTIVEL | PORTAGEM | AVARIA_ESTRADA | GASOSA | MULTA | ALIMENTACAO | ADUANA_BASCULA | OUTROS",
+  "amountAoa": 0,
+  "liters": null,
+  "location": "cidade ou posto",
+  "description": "breve descrição da despesa"
+}`;
+        const genResponse = await gemini.models.generateContent({
+          model: 'gemini-3.8-flash',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: ocrPrompt },
+                { inlineData: { mimeType, data: cleanB64 } },
+              ],
+            },
+          ],
+          config: { temperature: 0.1 },
+        });
+        const textOut = (genResponse.text || '').replace(/```json|```/g, '').trim();
+        const parsed = JSON.parse(textOut);
+        if (parsed && typeof parsed.amountAoa === 'number') {
+          return res.json({ ...parsed, source: 'gemini_vision' });
+        }
+      } catch (err: any) {
+        const rawErr = String(err?.message || '');
+        if (err?.status === 402 || rawErr.includes('402') || rawErr.includes('RESOURCE_EXHAUSTED')) {
+          quotaDepletedUntil = Date.now() + 120_000;
+        }
+      }
+    }
+
+    // Fallback determinístico inteligente caso não haja imagem ou chave/créditos Gemini
+    const text = `${rawText || ''} ${fileName || ''}`.trim();
+    const lower = text.toLowerCase();
+    let category = 'OUTROS';
+    if (lower.includes('gasoleo') || lower.includes('gasóleo') || lower.includes('diesel') || lower.includes('sonangol') || lower.includes('pumangol')) {
+      category = 'COMBUSTIVEL';
+    } else if (lower.includes('portagem')) {
+      category = 'PORTAGEM';
+    } else if (lower.includes('avaria') || lower.includes('oficina') || lower.includes('pneu')) {
+      category = 'AVARIA_ESTRADA';
+    } else if (lower.includes('multa')) {
+      category = 'MULTA';
+    } else if (lower.includes('gasosa')) {
+      category = 'GASOSA';
+    } else if (lower.includes('refei') || lower.includes('almo') || lower.includes('hotel')) {
+      category = 'ALIMENTACAO';
+    } else if (lower.includes('bascula') || lower.includes('báscula') || lower.includes('aduana')) {
+      category = 'ADUANA_BASCULA';
+    }
+
+    const amountMatch = text.match(/(?:total|valor|montante|kz|aoa)?[:\s]*([\d.,]{3,12})\s*(?:kz|aoa)/i);
+    let amountAoa = 85000;
+    if (amountMatch && amountMatch[1]) {
+      const val = parseFloat(amountMatch[1].replace(/\./g, '').replace(',', '.'));
+      if (!isNaN(val) && val > 0) amountAoa = Math.round(val);
+    }
+
+    const litersMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:l|litros)\b/i);
+    const liters = litersMatch ? parseFloat(litersMatch[1].replace(',', '.')) : category === 'COMBUSTIVEL' ? Math.round(amountAoa / 350) : undefined;
+
+    return res.json({
+      supplierName: lower.includes('sonangol') ? 'Sonangol Distribuidora' : lower.includes('pumangol') ? 'Pumangol Angola' : 'Fornecedor em Trânsito (OCR)',
+      receiptNumber: `OCR-${Math.floor(10000 + Math.random() * 89999)}`,
+      date: new Date().toISOString().slice(0, 10),
+      category,
+      amountAoa,
+      liters,
+      location: lower.includes('lobito') ? 'Lobito, Benguela' : lower.includes('viana') ? 'Viana, Luanda' : 'Corredor Rodoviário Nacional',
+      description: text ? `Leitura OCR: ${text.slice(0, 80)}` : 'Despesa de circulação extraída por OCR',
+      source: 'deterministic_parser',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Erro no parser OCR' });
+  }
+});
+
+// =========================================================================
+// MOTOR WMS INTELIGENTE MULTICATEGORIA (POSTGRESQL + DRIZZLE ORM — /api/wms)
+// =========================================================================
+app.use('/api/wms', wmsRouter);
 
 // =========================================================================
 // MIDDLEWARE VITE / ESTÁTICOS

@@ -20,7 +20,11 @@ import {
   Users,
   UserPlus,
   Boxes,
+  Printer,
+  Download,
+  History,
 } from 'lucide-react';
+import { printElement, downloadDocumentPdf } from '../../utils/printDocument';
 import {
   CmmsDiagnostic,
   CmmsQualityGate,
@@ -33,6 +37,7 @@ import {
 import { fleetService } from '../../services/fleetService';
 import { employeeService } from '../../services/employeeService';
 import { warehouseService } from '../../services/warehouseService';
+import { DepartmentPurchaseBar } from './wms/PurchaseRequestTracker';
 
 interface ManutencaoStationProps {
   vehicles: Vehicle[];
@@ -67,7 +72,11 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
   onNavigateModule,
   showToast,
 }) => {
+  const [activeMode, setActiveMode] = useState<'ordens' | 'historico_viatura'>('ordens');
   const [selectedOs, setSelectedOs] = useState<MaintenanceRecord | null>(maintenances[0] || null);
+  const [selectedHistoryVehicleId, setSelectedHistoryVehicleId] = useState<string>(vehicles[0]?.id || '');
+  const [showWorkOrderPrintModal, setShowWorkOrderPrintModal] = useState(false);
+  const [showVehicleHistoryPrintModal, setShowVehicleHistoryPrintModal] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'TODAS' | 'VOR' | 'EM_EXECUCAO' | 'CONCLUIDA'>('TODAS');
   const [showNewModal, setShowNewModal] = useState(false);
   const [closingOs, setClosingOs] = useState(false);
@@ -271,6 +280,7 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
 
   return (
     <div className="space-y-6">
+      <DepartmentPurchaseBar department="OFICINA" showToast={showToast} />
       {/* CMMS Enterprise Header */}
       <div className="rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-lg">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-4">
@@ -289,13 +299,35 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
               Gestão integral de manutenção industrial: abertura de Ordens de Trabalho (OT), diagnóstico OBD/DTC, técnicos especializados, peças OEM e Quality Gate de segurança pneumática.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveMode('ordens')}
+              className={`rounded-lg px-3 py-2 text-xs font-mono font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                activeMode === 'ordens'
+                  ? 'bg-[#E2711D] text-white shadow'
+                  : 'bg-[#182430] text-slate-300 border border-[#26333F] hover:text-white'
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>Ordens de Trabalho CMMS</span>
+            </button>
+            <button
+              onClick={() => setActiveMode('historico_viatura')}
+              className={`rounded-lg px-3 py-2 text-xs font-mono font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                activeMode === 'historico_viatura'
+                  ? 'bg-[#E2711D] text-white shadow'
+                  : 'bg-[#182430] text-slate-300 border border-[#26333F] hover:text-white'
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Histórico &amp; Custos por Viatura</span>
+            </button>
             <button
               onClick={() => setShowNewModal(true)}
-              className="rounded-lg bg-[#E2711D] hover:bg-[#C86016] px-3.5 py-2 text-xs font-bold text-white transition flex items-center gap-2 cursor-pointer shadow-lg shadow-[#E2711D]/20"
+              className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white transition flex items-center gap-2 cursor-pointer shadow-lg shadow-emerald-950"
             >
               <PlusCircle className="h-4 w-4" />
-              <span>+ Abrir Nova Ordem de Trabalho (CMMS)</span>
+              <span>+ Abrir Nova OT</span>
             </button>
           </div>
         </div>
@@ -347,8 +379,10 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
           </button>
         </div>
 
-        {/* Filter Badges */}
-        <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono">
+        {activeMode === 'ordens' && (
+          <>
+            {/* Filter Badges */}
+            <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono">
           <span className="text-slate-400 text-[11px] mr-1">Filtrar OTs:</span>
           {(['TODAS', 'VOR', 'EM_EXECUCAO', 'CONCLUIDA'] as const).map((f) => (
             <button
@@ -701,6 +735,13 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
 
                   <div className="flex items-center gap-2">
                     <button
+                      onClick={() => setShowWorkOrderPrintModal(true)}
+                      className="rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-amber-300 font-bold text-xs transition cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>Folha de Obra (A4 / PDF)</span>
+                    </button>
+                    <button
                       onClick={() => onNavigateModule('frota')}
                       className="rounded border border-[#26333F] bg-[#131C24] hover:bg-[#26333F] px-3 py-1.5 text-slate-300 text-xs transition cursor-pointer"
                     >
@@ -716,6 +757,291 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
             )}
           </div>
         </div>
+          </>
+        )}
+
+        {activeMode === 'historico_viatura' && (() => {
+          const wmsOutbound = warehouseService.getMovements('SAIDA');
+          const vehicleSummaries = vehicles.map((veh) => {
+            const vehOts = maintenances.filter((m) => m.vehicleId === veh.id);
+            const otIds = new Set(vehOts.map((o) => o.id));
+            const vehWms = wmsOutbound.filter(
+              (mov) =>
+                mov.cmmsVehiclePlate === veh.plate ||
+                (mov.cmmsWorkOrderId && otIds.has(mov.cmmsWorkOrderId))
+            );
+
+            const laborCost = vehOts.reduce((acc, o) => {
+              if (!o.technician) return acc;
+              return acc + (o.technician.hoursWorked || 0) * (o.technician.hourlyRateEur || 0);
+            }, 0);
+
+            const otPartsCost = vehOts.reduce(
+              (acc, o) => acc + (o.spareParts || []).reduce((s, p) => s + (p.totalCostEur || 0), 0),
+              0
+            );
+
+            const wmsTotalCost = vehWms.reduce((acc, m) => acc + (m.totalCostAoa || 0), 0);
+            const otReportedTotal = vehOts.reduce(
+              (acc, o) => acc + (o.realCost || o.actualCost || o.estimatedCost || 0),
+              0
+            );
+            const directWmsUnlinked = vehWms
+              .filter((m) => !m.cmmsWorkOrderId || !otIds.has(m.cmmsWorkOrderId))
+              .reduce((acc, m) => acc + (m.totalCostAoa || 0), 0);
+
+            const consolidatedTotal = Math.max(otReportedTotal + directWmsUnlinked, laborCost + otPartsCost + directWmsUnlinked);
+            const lastDate = vehOts
+              .map((o) => o.resolvedAt || o.openedAt)
+              .sort()
+              .reverse()[0];
+
+            return {
+              vehicle: veh,
+              ots: vehOts,
+              wmsMovements: vehWms,
+              laborCost,
+              otPartsCost,
+              wmsTotalCost,
+              consolidatedTotal,
+              lastDate,
+            };
+          }).sort((a, b) => b.consolidatedTotal - a.consolidatedTotal);
+
+          const activeEntry =
+            vehicleSummaries.find((s) => s.vehicle.id === selectedHistoryVehicleId) ||
+            vehicleSummaries[0];
+
+          return (
+            <div className="mt-5 space-y-5 font-mono text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#26333F] pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <History className="h-4 w-4 text-[#E2711D]" />
+                    Histórico Técnico &amp; Custo Acumulado por Viatura (CMMS + Armazém WMS)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 font-sans mt-0.5">
+                    Consolidação de todas as Ordens de Trabalho, mão-de-obra mecânica e requisições de peças do Armazém Central por matrícula.
+                  </p>
+                </div>
+                {activeEntry && (
+                  <button
+                    onClick={() => setShowVehicleHistoryPrintModal(true)}
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 transition flex items-center gap-1.5 cursor-pointer self-start"
+                  >
+                    <Printer className="h-4 w-4" />
+                    <span>Imprimir Histórico ({activeEntry.vehicle.plate})</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Vehicle Ranking List */}
+                <div className="lg:col-span-5 space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                  {vehicleSummaries.map((entry) => {
+                    const isSel = activeEntry?.vehicle.id === entry.vehicle.id;
+                    return (
+                      <div
+                        key={entry.vehicle.id}
+                        onClick={() => setSelectedHistoryVehicleId(entry.vehicle.id)}
+                        className={`rounded-xl border p-3.5 cursor-pointer transition ${
+                          isSel
+                            ? 'border-[#E2711D] bg-[#182430] shadow-md'
+                            : 'border-[#26333F] bg-[#131C24] hover:bg-[#182430]/70'
+                        }`}
+                      >
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <strong className="text-white text-sm">{entry.vehicle.plate}</strong>
+                              <span className="px-1.5 py-0.5 rounded bg-[#0B1119] border border-[#26333F] text-[10px] text-slate-300">
+                                {entry.ots.length} OTs
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                                {entry.wmsMovements.length} req. WMS
+                              </span>
+                            </div>
+                            <span className="text-slate-400 font-sans text-[11px] block mt-0.5">
+                              {entry.vehicle.model} · {entry.vehicle.currentOdometerKm.toLocaleString('pt-AO')} km
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-amber-400 font-bold block">
+                              {Math.round(entry.consolidatedTotal).toLocaleString('pt-AO')} Kz
+                            </span>
+                            <span className="text-[10px] text-slate-500 block">
+                              {entry.lastDate ? `Últ: ${entry.lastDate.slice(0, 10)}` : 'Sem intervenções'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Vehicle Detailed History */}
+                <div className="lg:col-span-7">
+                  {activeEntry ? (
+                    <div className="rounded-xl border border-[#26333F] bg-[#182430] p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#26333F] pb-3">
+                        <div>
+                          <span className="text-[10px] uppercase text-[#E2711D] font-bold block">
+                            Dossiê Acumulado de Oficina
+                          </span>
+                          <h4 className="text-base font-bold text-white">
+                            {activeEntry.vehicle.plate} — {activeEntry.vehicle.model}
+                          </h4>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 block">Custo Acumulado Oficina</span>
+                          <strong className="text-lg text-amber-400">
+                            {Math.round(activeEntry.consolidatedTotal).toLocaleString('pt-AO')} Kz
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                        <div className="rounded border border-[#26333F] bg-[#131C24] p-2.5">
+                          <span className="text-slate-400 block text-[10px]">Total Intervenções</span>
+                          <strong className="text-white">{activeEntry.ots.length} OTs</strong>
+                        </div>
+                        <div className="rounded border border-[#26333F] bg-[#131C24] p-2.5">
+                          <span className="text-slate-400 block text-[10px]">Mão-de-Obra HH</span>
+                          <strong className="text-sky-300">
+                            {Math.round(activeEntry.laborCost).toLocaleString('pt-AO')} Kz
+                          </strong>
+                        </div>
+                        <div className="rounded border border-[#26333F] bg-[#131C24] p-2.5">
+                          <span className="text-slate-400 block text-[10px]">Peças em OTs</span>
+                          <strong className="text-amber-300">
+                            {Math.round(activeEntry.otPartsCost).toLocaleString('pt-AO')} Kz
+                          </strong>
+                        </div>
+                        <div className="rounded border border-[#26333F] bg-[#131C24] p-2.5">
+                          <span className="text-slate-400 block text-[10px]">Requisições WMS</span>
+                          <strong className="text-emerald-300">
+                            {Math.round(activeEntry.wmsTotalCost).toLocaleString('pt-AO')} Kz
+                          </strong>
+                        </div>
+                      </div>
+
+                      {/* Interventions Table */}
+                      <div>
+                        <h5 className="text-[11px] font-bold uppercase text-slate-300 mb-2">
+                          Ordens de Trabalho ({activeEntry.ots.length})
+                        </h5>
+                        <div className="overflow-x-auto rounded-lg border border-[#26333F]">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="bg-[#131C24] text-slate-400 border-b border-[#26333F]">
+                                <th className="py-2 px-2.5">OT / Data</th>
+                                <th className="py-2 px-2.5">Tipo &amp; Sistema</th>
+                                <th className="py-2 px-2.5">Descrição</th>
+                                <th className="py-2 px-2.5 text-right">Custo</th>
+                                <th className="py-2 px-2.5 text-center">Estado</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#26333F]/60">
+                              {activeEntry.ots.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="py-4 text-center text-slate-500">
+                                    Sem ordens de trabalho registadas para esta viatura.
+                                  </td>
+                                </tr>
+                              ) : (
+                                activeEntry.ots.map((ot) => (
+                                  <tr
+                                    key={ot.id}
+                                    onClick={() => {
+                                      setSelectedOs(ot);
+                                      setActiveMode('ordens');
+                                    }}
+                                    className="hover:bg-[#131C24] cursor-pointer"
+                                  >
+                                    <td className="py-2 px-2.5">
+                                      <strong className="text-white block">{ot.orderNumber || ot.id}</strong>
+                                      <span className="text-[10px] text-slate-500">{ot.openedAt.slice(0, 10)}</span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-slate-300">
+                                      {ot.type}
+                                      {ot.diagnostic?.affectedSystem && (
+                                        <span className="block text-[9.5px] text-slate-500">
+                                          {ot.diagnostic.affectedSystem}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 text-slate-200 font-sans max-w-[220px] truncate">
+                                      {ot.description}
+                                    </td>
+                                    <td className="py-2 px-2.5 text-right text-amber-400 font-bold">
+                                      {Math.round(ot.realCost || ot.actualCost || ot.estimatedCost).toLocaleString('pt-AO')} Kz
+                                    </td>
+                                    <td className="py-2 px-2.5 text-center">
+                                      <span className="px-1.5 py-0.5 rounded bg-[#0B1119] text-[10px] text-slate-200">
+                                        {ot.status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* WMS Outbound Movements */}
+                      <div>
+                        <h5 className="text-[11px] font-bold uppercase text-slate-300 mb-2">
+                          Peças Requisitadas no Armazém Central WMS ({activeEntry.wmsMovements.length})
+                        </h5>
+                        <div className="overflow-x-auto rounded-lg border border-[#26333F]">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="bg-[#131C24] text-slate-400 border-b border-[#26333F]">
+                                <th className="py-2 px-2.5">Guia / Data</th>
+                                <th className="py-2 px-2.5">Peça / SKU</th>
+                                <th className="py-2 px-2.5 text-right">Qtd</th>
+                                <th className="py-2 px-2.5 text-right">Total Kz</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#26333F]/60">
+                              {activeEntry.wmsMovements.length === 0 ? (
+                                <tr>
+                                  <td colSpan={4} className="py-4 text-center text-slate-500">
+                                    Sem saídas de armazém imputadas diretamente a esta matrícula.
+                                  </td>
+                                </tr>
+                              ) : (
+                                activeEntry.wmsMovements.map((mov) => (
+                                  <tr key={mov.id} className="hover:bg-[#131C24]">
+                                    <td className="py-2 px-2.5">
+                                      <span className="text-emerald-300 font-bold block">{mov.movementNumber}</span>
+                                      <span className="text-[10px] text-slate-500">{mov.timestamp.slice(0, 10)}</span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-slate-200 font-sans">
+                                      {mov.itemName}
+                                      <span className="block text-[10px] font-mono text-slate-500">
+                                        {mov.itemSku} · {mov.documentRef}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-right text-slate-300">{mov.quantity}</td>
+                                    <td className="py-2 px-2.5 text-right text-emerald-400 font-bold">
+                                      {Math.round(mov.totalCostAoa).toLocaleString('pt-AO')} Kz
+                                    </td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Modal: Abertura de Nova Ordem de Trabalho (CMMS) */}
@@ -1086,6 +1412,368 @@ export const ManutencaoStation: React.FC<ManutencaoStationProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal: Folha de Obra Imprimível A4 / PDF */}
+      {showWorkOrderPrintModal && selectedOs && (() => {
+        const veh = vehicles.find((v) => v.id === selectedOs.vehicleId);
+        const laborHours = selectedOs.technician?.hoursWorked || 0;
+        const laborRate = selectedOs.technician?.hourlyRateEur || 0;
+        const laborTotal = laborHours * laborRate;
+        const partsTotal = (selectedOs.spareParts || []).reduce((a, p) => a + (p.totalCostEur || 0), 0);
+        const grandTotal = selectedOs.realCost || selectedOs.actualCost || selectedOs.estimatedCost || laborTotal + partsTotal;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 overflow-y-auto">
+            <div className="w-full max-w-4xl rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-2xl space-y-4 my-6">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#26333F] pb-3">
+                <div className="flex items-center gap-2 text-xs font-mono text-white font-bold">
+                  <FileText className="h-4 w-4 text-amber-400" />
+                  <span>Pré-visualização A4 — Folha de Obra CMMS ({selectedOs.orderNumber || selectedOs.id})</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() =>
+                      printElement('printable-work-order', {
+                        title: `Folha_de_Obra_${selectedOs.orderNumber || selectedOs.id}`,
+                        documentType: 'report',
+                      })
+                    }
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-mono font-bold text-slate-950 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Imprimir A4</span>
+                  </button>
+                  <button
+                    onClick={() =>
+                      downloadDocumentPdf('printable-work-order', {
+                        title: `Folha_de_Obra_${selectedOs.orderNumber || selectedOs.id}`,
+                        documentType: 'report',
+                      })
+                    }
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/30 px-3 py-1.5 text-xs font-mono font-bold text-emerald-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Baixar PDF</span>
+                  </button>
+                  <button
+                    onClick={() => setShowWorkOrderPrintModal(false)}
+                    className="rounded-lg border border-[#26333F] px-3 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+
+              <div
+                id="printable-work-order"
+                className="printable-document bg-white text-slate-900 p-8 rounded-lg space-y-5 text-xs font-sans"
+              >
+                <div className="flex justify-between items-start border-b-2 border-slate-900 pb-4">
+                  <div>
+                    <h1 className="text-lg font-extrabold tracking-tight text-slate-900 uppercase">
+                      NEXXUS TRANSPORTES &amp; LOGÍSTICA S.A.
+                    </h1>
+                    <p className="text-[11px] text-slate-600">
+                      Oficina Central CMMS · Polo Industrial de Viana, Luanda · NIF: 5417088921
+                    </p>
+                  </div>
+                  <div className="text-right font-mono">
+                    <span className="text-[10px] uppercase text-slate-500 block">Folha de Obra Oficial</span>
+                    <strong className="text-base text-slate-900">{selectedOs.orderNumber || selectedOs.id.toUpperCase()}</strong>
+                    <span className="block text-[10px] text-slate-600">
+                      Abertura: {selectedOs.openedAt.slice(0, 10)} · Estado: {selectedOs.status}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded p-3">
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-500 block">Viatura / Matrícula</span>
+                    <strong className="text-sm font-mono">{veh ? veh.plate : selectedOs.vehicleId}</strong>
+                    <span className="block text-[11px] text-slate-700">{veh ? `${veh.model} (${veh.type})` : ''}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-500 block">Odómetro / Tipo</span>
+                    <strong className="font-mono">
+                      {(selectedOs.odometerAtService || veh?.currentOdometerKm || 0).toLocaleString('pt-AO')} km
+                    </strong>
+                    <span className="block text-[11px] text-slate-700">
+                      {selectedOs.type} · {selectedOs.priority || 'MEDIA'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-500 block">Técnico Responsável</span>
+                    <strong>{selectedOs.technician?.name || 'Equipa Oficina CMMS'}</strong>
+                    <span className="block text-[11px] text-slate-700">
+                      {selectedOs.technician?.employeeNumber || 'MEC'} · {laborHours}h ({Math.round(laborTotal).toLocaleString('pt-AO')} Kz)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded p-3 space-y-1.5">
+                  <h2 className="font-bold uppercase text-[11px] text-slate-700 border-b border-slate-200 pb-1">
+                    Descrição &amp; Diagnóstico Técnico (CAN-Bus / OBD)
+                  </h2>
+                  <p className="font-semibold text-slate-900">{selectedOs.description}</p>
+                  <p className="text-[11px] text-slate-700">
+                    <strong>Sistema:</strong> {selectedOs.diagnostic?.affectedSystem || 'Geral'} |{' '}
+                    <strong>Código DTC:</strong> {selectedOs.diagnostic?.dtcErrorCode || 'N/A'}
+                  </p>
+                  <p className="text-[11px] text-slate-700">
+                    <strong>Sintomas:</strong> {selectedOs.diagnostic?.symptoms || 'Inspeção técnica em oficina.'}
+                  </p>
+                  <p className="text-[11px] text-slate-700">
+                    <strong>Causa-Raiz &amp; Ação:</strong> {selectedOs.diagnostic?.rootCause || 'Manutenção corretiva/preventiva.'}{' '}
+                    {selectedOs.diagnostic?.recommendedAction ? `— ${selectedOs.diagnostic.recommendedAction}` : ''}
+                  </p>
+                </div>
+
+                <div>
+                  <h2 className="font-bold uppercase text-[11px] text-slate-700 mb-1.5">
+                    Peças OEM &amp; Sobressalentes Aplicados
+                  </h2>
+                  <table className="w-full border-collapse border border-slate-300 text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700">
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">Peça / Material</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">Ref. OEM</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-right">Qtd</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-right">Unitário (Kz)</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-right">Subtotal (Kz)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(selectedOs.spareParts || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="border border-slate-300 py-2 px-2 text-center text-slate-500">
+                            Sem peças externas lançadas nesta Folha de Obra.
+                          </td>
+                        </tr>
+                      ) : (
+                        (selectedOs.spareParts || []).map((p) => (
+                          <tr key={p.id}>
+                            <td className="border border-slate-300 py-1.5 px-2">{p.name}</td>
+                            <td className="border border-slate-300 py-1.5 px-2 font-mono">{p.oemReference}</td>
+                            <td className="border border-slate-300 py-1.5 px-2 text-right font-mono">{p.quantity}</td>
+                            <td className="border border-slate-300 py-1.5 px-2 text-right font-mono">
+                              {Math.round(p.unitCostEur).toLocaleString('pt-AO')}
+                            </td>
+                            <td className="border border-slate-300 py-1.5 px-2 text-right font-mono font-bold">
+                              {Math.round(p.totalCostEur).toLocaleString('pt-AO')}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="border border-slate-200 rounded p-3 text-[11px] space-y-1">
+                    <h3 className="font-bold uppercase text-slate-700">Quality Gate de Segurança</h3>
+                    <div>Pressão Pneumática: <strong>{selectedOs.qualityGate?.airPressureBar || 11.5} bar</strong></div>
+                    <div>Torque Porcas Roda: <strong>{selectedOs.qualityGate?.wheelTorqueNm || 600} Nm</strong></div>
+                    <div>Teste Travagem Estrada: <strong>{selectedOs.status === 'CONCLUIDA' ? 'APROVADO' : 'PENDENTE'}</strong></div>
+                    <div>Supervisor: <strong>{selectedOs.qualityGate?.workshopSupervisor || 'Eng. Mário Silva'}</strong></div>
+                  </div>
+                  <div className="border border-slate-900 bg-slate-50 rounded p-3 font-mono space-y-1 text-right">
+                    <div className="flex justify-between text-[11px]">
+                      <span>Mão-de-Obra ({laborHours}h):</span>
+                      <span>{Math.round(laborTotal).toLocaleString('pt-AO')} Kz</span>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span>Peças &amp; Materiais OEM:</span>
+                      <span>{Math.round(partsTotal).toLocaleString('pt-AO')} Kz</span>
+                    </div>
+                    <div className="flex justify-between text-sm font-extrabold border-t border-slate-300 pt-1.5 mt-1">
+                      <span>TOTAL FOLHA DE OBRA:</span>
+                      <span>{Math.round(grandTotal).toLocaleString('pt-AO')} Kz</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-6 pt-8 text-center text-[10.5px]">
+                  <div className="border-t border-slate-400 pt-1.5">
+                    Técnico Mecânico Executor
+                    <span className="block text-slate-500">{selectedOs.technician?.name || 'Oficina'}</span>
+                  </div>
+                  <div className="border-t border-slate-400 pt-1.5">
+                    Chefe de Oficina (Quality Gate)
+                    <span className="block text-slate-500">Eng. Mário Silva</span>
+                  </div>
+                  <div className="border-t border-slate-400 pt-1.5">
+                    Recepção Operações / Motorista
+                    <span className="block text-slate-500">Data: ____/____/2026</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal: Histórico de Oficina por Viatura Imprimível A4 / PDF */}
+      {showVehicleHistoryPrintModal && (() => {
+        const veh = vehicles.find((v) => v.id === selectedHistoryVehicleId) || vehicles[0];
+        if (!veh) return null;
+        const vehOts = maintenances.filter((m) => m.vehicleId === veh.id);
+        const otIds = new Set(vehOts.map((o) => o.id));
+        const vehWms = warehouseService
+          .getMovements('SAIDA')
+          .filter(
+            (mov) =>
+              mov.cmmsVehiclePlate === veh.plate ||
+              (mov.cmmsWorkOrderId && otIds.has(mov.cmmsWorkOrderId))
+          );
+        const totalOts = vehOts.reduce(
+          (acc, o) => acc + (o.realCost || o.actualCost || o.estimatedCost || 0),
+          0
+        );
+        const totalWms = vehWms.reduce((acc, m) => acc + (m.totalCostAoa || 0), 0);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 overflow-y-auto">
+            <div className="w-full max-w-4xl rounded-xl border border-[#26333F] bg-[#131C24] p-5 shadow-2xl space-y-4 my-6">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#26333F] pb-3">
+                <div className="flex items-center gap-2 text-xs font-mono text-white font-bold">
+                  <History className="h-4 w-4 text-amber-400" />
+                  <span>Histórico Acumulado de Oficina — {veh.plate}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() =>
+                      printElement('printable-vehicle-workshop-history', {
+                        title: `Historico_Oficina_${veh.plate}`,
+                        documentType: 'report',
+                      })
+                    }
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-mono font-bold text-slate-950 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Imprimir A4</span>
+                  </button>
+                  <button
+                    onClick={() =>
+                      downloadDocumentPdf('printable-vehicle-workshop-history', {
+                        title: `Historico_Oficina_${veh.plate}`,
+                        documentType: 'report',
+                      })
+                    }
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/30 px-3 py-1.5 text-xs font-mono font-bold text-emerald-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Baixar PDF</span>
+                  </button>
+                  <button
+                    onClick={() => setShowVehicleHistoryPrintModal(false)}
+                    className="rounded-lg border border-[#26333F] px-3 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+
+              <div
+                id="printable-vehicle-workshop-history"
+                className="printable-document bg-white text-slate-900 p-8 rounded-lg space-y-5 text-xs font-sans"
+              >
+                <div className="flex justify-between items-start border-b-2 border-slate-900 pb-4">
+                  <div>
+                    <h1 className="text-lg font-extrabold text-slate-900 uppercase">
+                      NEXXUS TRANSPORTES — HISTÓRICO TÉCNICO DE VIATURA
+                    </h1>
+                    <p className="text-[11px] text-slate-600">
+                      Dossiê Consolidado de Oficina CMMS &amp; Requisições de Armazém Central
+                    </p>
+                  </div>
+                  <div className="text-right font-mono">
+                    <strong className="text-base block">{veh.plate}</strong>
+                    <span className="text-[11px] text-slate-600">{veh.model} · {veh.year}</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded p-3 font-mono">
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Ordens de Trabalho</span>
+                    <strong className="text-sm">{vehOts.length} intervenções</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Total OTs (Mão-Obra + Peças)</span>
+                    <strong className="text-sm">{Math.round(totalOts).toLocaleString('pt-AO')} Kz</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Total Peças WMS Associadas</span>
+                    <strong className="text-sm">{Math.round(totalWms).toLocaleString('pt-AO')} Kz</strong>
+                  </div>
+                </div>
+
+                <div>
+                  <h2 className="font-bold uppercase text-[11px] text-slate-700 mb-1.5">
+                    Registo Cronológico de Ordens de Trabalho
+                  </h2>
+                  <table className="w-full border-collapse border border-slate-300 text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">OT</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">Data</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">Tipo</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-left">Descrição</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-right">Custo (Kz)</th>
+                        <th className="border border-slate-300 py-1.5 px-2 text-center">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vehOts.map((ot) => (
+                        <tr key={ot.id}>
+                          <td className="border border-slate-300 py-1.5 px-2 font-mono">{ot.orderNumber || ot.id}</td>
+                          <td className="border border-slate-300 py-1.5 px-2 font-mono">{ot.openedAt.slice(0, 10)}</td>
+                          <td className="border border-slate-300 py-1.5 px-2">{ot.type}</td>
+                          <td className="border border-slate-300 py-1.5 px-2">{ot.description}</td>
+                          <td className="border border-slate-300 py-1.5 px-2 text-right font-mono font-bold">
+                            {Math.round(ot.realCost || ot.actualCost || ot.estimatedCost).toLocaleString('pt-AO')}
+                          </td>
+                          <td className="border border-slate-300 py-1.5 px-2 text-center">{ot.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {vehWms.length > 0 && (
+                  <div>
+                    <h2 className="font-bold uppercase text-[11px] text-slate-700 mb-1.5">
+                      Requisições de Armazém Central (WMS)
+                    </h2>
+                    <table className="w-full border-collapse border border-slate-300 text-[11px]">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-300 py-1.5 px-2 text-left">Guia</th>
+                          <th className="border border-slate-300 py-1.5 px-2 text-left">Artigo / SKU</th>
+                          <th className="border border-slate-300 py-1.5 px-2 text-right">Qtd</th>
+                          <th className="border border-slate-300 py-1.5 px-2 text-right">Total (Kz)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vehWms.map((m) => (
+                          <tr key={m.id}>
+                            <td className="border border-slate-300 py-1.5 px-2 font-mono">{m.movementNumber}</td>
+                            <td className="border border-slate-300 py-1.5 px-2">{m.itemName} ({m.itemSku})</td>
+                            <td className="border border-slate-300 py-1.5 px-2 text-right font-mono">{m.quantity}</td>
+                            <td className="border border-slate-300 py-1.5 px-2 text-right font-mono font-bold">
+                              {Math.round(m.totalCostAoa).toLocaleString('pt-AO')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
+

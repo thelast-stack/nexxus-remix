@@ -8,6 +8,8 @@ import { billingService } from './billingService';
 import { db } from './storage';
 import { correlatedDataService } from './correlatedDataService';
 
+import { subcontractorService } from './subcontractorService';
+
 export interface CreateOrderDTO {
   clientName: string;
   clientTaxId: string;
@@ -17,6 +19,18 @@ export interface CreateOrderDTO {
   cargoDescription: string;
   cargoWeightTon: number;
   cargoType: 'geral' | 'refrigerada' | 'perigosa' | 'expresso';
+  routeId?: string;
+  tripMode?: 'CARGA' | 'VAZIO' | 'PRESTADOR';
+  isReturnEmpty?: boolean;
+  parentOrderId?: string;
+  containerMode?: 'UNICO' | 'DUPLO_20_PES';
+  secondContainerFeeAoa?: number;
+  driverBonusAoa?: number;
+  expectedConsumptionL100km?: number;
+  overrideTotalAmountAoa?: number;
+  subcontractorId?: string;
+  subcontractorName?: string;
+  subcontractorCostAoa?: number;
 }
 
 export class OrderService {
@@ -33,6 +47,10 @@ export class OrderService {
     const quote = billingService.calculateFreight(dto.distanceKm, dto.cargoWeightTon, dto.cargoType);
     const trackingCode = `NX-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+    const secondFee = dto.containerMode === 'DUPLO_20_PES' ? (dto.secondContainerFeeAoa || Math.round(quote.subtotal * 0.8)) : 0;
+    const baseSubtotal = dto.overrideTotalAmountAoa && dto.overrideTotalAmountAoa > 0 ? dto.overrideTotalAmountAoa : quote.subtotal;
+    const totalAmount = dto.isReturnEmpty ? 0 : baseSubtotal + secondFee;
+
     const newOrder: TransportOrder = {
       id: `ord-${Date.now()}`,
       trackingCode,
@@ -44,21 +62,97 @@ export class OrderService {
       cargoDescription: dto.cargoDescription,
       cargoWeightTon: dto.cargoWeightTon,
       cargoType: dto.cargoType,
-      freightBaseValue: quote.freightBaseValue,
-      fuelSurcharge: quote.fuelSurcharge,
-      tollEstimate: quote.tollEstimate,
-      totalAmount: quote.subtotal,
-      estimatedMarginPercent: quote.estimatedMarginPercent,
-      status: 'proforma_emitida',
+      freightBaseValue: dto.isReturnEmpty ? 0 : (dto.overrideTotalAmountAoa || quote.freightBaseValue),
+      fuelSurcharge: dto.isReturnEmpty ? 0 : quote.fuelSurcharge,
+      tollEstimate: dto.isReturnEmpty ? 0 : quote.tollEstimate,
+      totalAmount,
+      estimatedMarginPercent: dto.isReturnEmpty ? 0 : quote.estimatedMarginPercent,
+      status: dto.isReturnEmpty ? 'pago' : 'proforma_emitida',
       createdAt: new Date().toISOString(),
+      routeId: dto.routeId,
+      tripMode: dto.tripMode || (dto.isReturnEmpty ? 'VAZIO' : dto.subcontractorId ? 'PRESTADOR' : 'CARGA'),
+      isReturnEmpty: dto.isReturnEmpty,
+      parentOrderId: dto.parentOrderId,
+      containerMode: dto.containerMode || 'UNICO',
+      secondContainerFeeAoa: secondFee,
+      driverBonusAoa: dto.driverBonusAoa || 0,
+      expectedConsumptionL100km: dto.expectedConsumptionL100km || 35.0,
+      subcontractorId: dto.subcontractorId,
+      subcontractorName: dto.subcontractorName,
+      subcontractorCostAoa: dto.subcontractorCostAoa,
     };
 
     await db.saveOrder(newOrder);
 
-    // Automatically trigger Proforma creation in Billing cluster
-    await billingService.generateProforma(newOrder);
+    if (!dto.isReturnEmpty) {
+      await billingService.generateProforma(newOrder);
+    }
+
+    if (dto.subcontractorId && dto.subcontractorCostAoa && dto.subcontractorCostAoa > 0) {
+      await subcontractorService.registerSubcontractOrder({
+        subcontractorId: dto.subcontractorId,
+        orderId: newOrder.id,
+        trackingCode: newOrder.trackingCode,
+        routeSummary: `${newOrder.originCity} → ${newOrder.destinationCity}`,
+        clientName: newOrder.clientName,
+        clientTaxId: newOrder.clientTaxId,
+        grossAgreedAoa: dto.subcontractorCostAoa,
+        notes: `Frete subcontratado gerado no pedido ${newOrder.trackingCode}`,
+      });
+    }
 
     return newOrder;
+  }
+
+  /**
+   * Gera ordem de "Volta Vazio" a partir de uma viagem existente (reposicionamento de frota sem faturação)
+   */
+  public async createReturnEmptyOrder(parentOrderId: string): Promise<TransportOrder> {
+    const parent = await this.getOrderById(parentOrderId);
+    if (!parent) throw new Error('Ordem de origem não encontrada.');
+
+    return this.createOrder({
+      clientName: `${parent.clientName} (Retorno Vazio)`,
+      clientTaxId: parent.clientTaxId,
+      originCity: parent.destinationCity,
+      destinationCity: parent.originCity,
+      distanceKm: parent.distanceKm,
+      cargoDescription: `Retorno em Vazio referente à viagem ${parent.trackingCode}`,
+      cargoWeightTon: 0,
+      cargoType: 'geral',
+      tripMode: 'VAZIO',
+      isReturnEmpty: true,
+      parentOrderId: parent.id,
+      driverBonusAoa: Math.round((parent.driverBonusAoa || 30000) * 0.5),
+      expectedConsumptionL100km: 26.5,
+    });
+  }
+
+  /**
+   * Conclui viagem capturando Km Efetivos e Litros Consumidos Efetivos,
+   * apurando L/100km real e desvio percentual em relação à meta da rota.
+   */
+  public async completeOrderWithTelemetry(
+    orderId: string,
+    kmEfetivos: number,
+    litrosConsumidosEfetivos: number
+  ): Promise<TransportOrder> {
+    const order = await this.getOrderById(orderId);
+    if (!order) throw new Error('Pedido não encontrado');
+
+    const safeKm = Math.max(1, kmEfetivos);
+    const safeLiters = Math.max(0, litrosConsumidosEfetivos);
+    const realL100 = Math.round(((safeLiters / safeKm) * 100) * 10) / 10;
+    const expected = order.expectedConsumptionL100km || 35.0;
+    const deviationPct = expected > 0 ? Math.round((((realL100 - expected) / expected) * 100) * 10) / 10 : 0;
+
+    order.kmEfetivos = safeKm;
+    order.litrosConsumidosEfetivos = safeLiters;
+    order.consumoEfetivoL100km = realL100;
+    order.consumptionDeviationPercent = deviationPct;
+
+    await db.saveOrder(order);
+    return this.updateOrderStatus(orderId, 'entregue');
   }
 
   public async updateOrderStatus(orderId: string, newStatus: OrderStatus): Promise<TransportOrder> {

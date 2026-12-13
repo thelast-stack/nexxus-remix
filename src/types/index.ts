@@ -3,7 +3,7 @@
  * Core Domain Types & Data Contracts
  */
 
-export type ClusterId = 'comercial' | 'operacao' | 'frota' | 'motoristas' | 'inteligencia' | 'governanca';
+export type ClusterId = 'comercial' | 'operacao' | 'frota' | 'armazem' | 'motoristas' | 'inteligencia' | 'governanca';
 
 export type ModuleId =
   | 'portal-cliente'
@@ -166,6 +166,23 @@ export interface TransportOrder {
   createdAt: string;
   paidAt?: string;
   deliveredAt?: string;
+  // Bloco 1: Rotas Pré-cadastradas, Volta Vazio, 2º Contentor, Km Efetivos & Subcontratados
+  routeId?: string;
+  tripMode?: 'CARGA' | 'VAZIO' | 'PRESTADOR';
+  isReturnEmpty?: boolean;
+  parentOrderId?: string;
+  containerMode?: 'UNICO' | 'DUPLO_20_PES';
+  secondContainerFeeAoa?: number;
+  driverBonusAoa?: number;
+  kmEfetivos?: number;
+  litrosConsumidosEfetivos?: number;
+  consumoEfetivoL100km?: number;
+  expectedConsumptionL100km?: number;
+  consumptionDeviationPercent?: number;
+  subcontractorId?: string;
+  subcontractorName?: string;
+  subcontractorCostAoa?: number;
+  billedInvoiceId?: string;
 }
 
 export interface Invoice {
@@ -184,20 +201,36 @@ export interface Invoice {
   fuelCostDetectedGps?: number;
   realizedMarginPercent?: number;
   hashAgt?: string;
+  agtInvoiceId?: string;
+  agtDocumentNumber?: string;
 }
 
 /* =========================================================================
    DOMAIN MODELS: FLEET & GPS TELEMETRY
    ========================================================================= */
 
-export type VehicleStatus = 'disponivel' | 'em_rota' | 'manutencao' | 'checklist_pendente';
+export type VehicleStatus =
+  | 'disponivel'
+  | 'em_rota'
+  | 'manutencao'
+  | 'acidentada_ald'
+  | 'imobilizada'
+  | 'checklist_pendente';
 export type IgnitionStatus = 'ON' | 'OFF' | 'IDLE';
+
+export interface VehicleAccidentDetails {
+  date: string;
+  description: string;
+  claimNumber?: string;
+  insurerOrAld?: string;
+  surveyStatus: 'AGUARDA_PERITAGEM' | 'EM_REPARACAO_ALD' | 'CONCLUIDO';
+}
 
 export interface Vehicle {
   id: string;
   plate: string;
   model: string;
-  type: 'Trator' | 'Rígido' | 'Reboque Frigo' | 'Cisterna';
+  type: 'Trator' | 'Rígido' | 'Reboque Frigo' | 'Cisterna' | 'Semi-Reboque' | 'Reboque';
   year: number;
   currentOdometerKm: number;
   status: VehicleStatus;
@@ -210,6 +243,18 @@ export interface Vehicle {
   currentDriverId?: string;
   activeOrderId?: string;
   checklistApproved: boolean;
+  // Bloco 2 (Opção B): ALD / Financiamento, Licenças, Seguro & Sinistros
+  ownershipType?: 'PROPRIA' | 'ALD' | 'FINANCIAMENTO';
+  leasingEntity?: string;
+  leasingContractRef?: string;
+  leasingMonthlyAoa?: number;
+  leasingDueDate?: string;
+  transportLicenseNumber?: string;
+  transportLicenseDueDate?: string;
+  insuranceCompany?: string;
+  insurancePolicyNumber?: string;
+  insuranceAnnualAoa?: number;
+  accidentDetails?: VehicleAccidentDetails;
 }
 
 export interface GpsTelemetryPoint {
@@ -362,7 +407,10 @@ export interface Driver {
   restTimeHoursToday: number;
   safetyScore: number; // 0 a 100
   assignedVehicleId?: string;
-  // RH & Payroll fields
+  // RH & Payroll fields (valores em AOA/Kz; sufixo Eur mantido apenas por retrocompatibilidade)
+  employeeId?: string;
+  iban?: string;
+  bankName?: string;
   contractType?: 'Sem Termo (Efetivo)' | 'A Termo Certo' | 'Internacional TIR';
   hireDate?: string;
   baseSalaryEur?: number;
@@ -403,10 +451,13 @@ export interface DriverPayrollRecord {
   nightWorkHours: number; // Horas noturnas (22h-06h)
   nightWorkAmountEur: number; // ex: 95.0
   ecoBonusEur: number; // Bónus de condução eficiente e segurança
-  grossTotalEur: number; // Total ilíquido
-  socialSecurityTaxEur: number; // 11% Segurança Social
-  irsWithholdingTaxEur: number; // IRS retenção (ex: 15%)
-  netTotalEur: number; // Salário Líquido a Receber
+  grossTotalEur: number; // Total ilíquido (Kz)
+  socialSecurityTaxEur: number; // INSS Trabalhador 3% (Kz)
+  inssPatronalAoa?: number; // INSS Entidade Patronal 8% (Kz)
+  irsWithholdingTaxEur: number; // IRT Grupo A Lei 12/23 (Kz)
+  netTotalEur: number; // Salário Líquido a Receber (Kz)
+  employeeIban?: string; // IBAN real do colaborador (employeeService)
+  employeeBankName?: string; // Banco real do colaborador
   status: 'PROCESSADO' | 'PAGO' | 'PENDENTE';
   paymentDate?: string;
 }
@@ -606,6 +657,17 @@ export interface AgtInvoice {
   // Notas de Crédito / Débito
   referencedDocumentNumber?: string; // Obrigatório em NC/ND
   rectificationReason?: string;
+
+  // Bloco 1: Faturação Agrupada, Mesclagem (PAI/FILHAS) & Liquidação Financeira
+  linkedOrderIds?: string[];
+  mergeRole?: 'INDEPENDENTE' | 'PAI' | 'FILHA';
+  parentInvoiceId?: string;
+  childInvoiceIds?: string[];
+  dueDate?: string;
+  paymentStatus?: 'EM_ABERTO' | 'PARCIAL' | 'PAGO' | 'ATRASADO';
+  paidAmountAoa?: number;
+  paidAt?: string;
+  paymentBankRef?: string;
 }
 
 export interface AgtOfflineQueueItem {
@@ -1075,4 +1137,162 @@ export interface WarehouseFinancialSummary {
     otsCount: number;
   }[];
 }
+
+/* =========================================================================
+   DOMAIN MODELS: ROTAS CONTRATUAIS, SUBCONTRATADOS B2B, PLANOS & CONTAS A PAGAR
+   ========================================================================= */
+
+export interface RoutePricingEntry {
+  id: string;
+  routeCode: string; // ex: RT-001
+  clientTaxId: string;
+  clientName: string;
+  originCity: string;
+  destinationCity: string;
+  distanceKm: number;
+  cargoType: 'geral' | 'refrigerada' | 'perigosa' | 'expresso';
+  cargoDescription: string;
+  defaultFreightAoa: number;
+  internalDriverBonusAoa: number;
+  supportsSecondContainer20ft: boolean;
+  secondContainerSurchargeAoa: number;
+  expectedConsumptionL100km: number;
+  isActive: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface SubcontractorPartner {
+  id: string;
+  code: string; // SUB-001
+  name: string;
+  taxId: string;
+  contactPhone: string;
+  bankName: string;
+  iban: string;
+  retentionRatePercent: number; // Padrão 6.5% Angola
+  status: 'ativo' | 'suspenso';
+}
+
+export type SubcontractorPaymentStatus = 'AGUARDANDO_CLIENTE' | 'LIBERADO' | 'PAGO';
+
+export interface SubcontractorPayable {
+  id: string;
+  referenceCode: string; // B2B-2026-001
+  subcontractorId: string;
+  subcontractorName: string;
+  subcontractorTaxId: string;
+  orderId: string;
+  trackingCode: string;
+  routeSummary: string;
+  clientName: string;
+  clientTaxId: string;
+  clientInvoiceId?: string;
+  clientInvoiceNumber?: string;
+  grossAgreedAoa: number;
+  retentionTaxAoa: number;
+  netPayableAoa: number;
+  status: SubcontractorPaymentStatus;
+  createdAt: string;
+  unlockedAt?: string;
+  paidAt?: string;
+  bankOperationNumber?: string;
+  notes?: string;
+}
+
+export interface ClientPaymentPlanInstallment {
+  number: number;
+  dueDate: string;
+  amountAoa: number;
+  status: 'PENDENTE' | 'PAGO';
+  paidAt?: string;
+  bankRef?: string;
+}
+
+export interface ClientPaymentPlan {
+  id: string;
+  clientId: string;
+  clientCode: string;
+  clientName: string;
+  clientTaxId: string;
+  totalDebtAoa: number;
+  installmentsCount: number;
+  frequency: 'MENSAL' | 'QUINZENAL';
+  startDate: string;
+  status: 'ATIVO' | 'CONCLUIDO' | 'INCUMPRIDO';
+  installments: ClientPaymentPlanInstallment[];
+  notes?: string;
+  createdAt: string;
+}
+
+export interface SupplierPaymentInstallment {
+  id: string;
+  date: string;
+  amountAoa: number;
+  bankOperationNumber: string;
+  method: 'TRANSFERENCIA_BAI' | 'MULTICAIXA_EMPRESA' | 'CHEQUE' | 'NUMERARIO';
+  registeredBy: string;
+}
+
+export interface SupplierPayable {
+  id: string;
+  payableNumber: string; // CP-2026-001
+  supplierId: string;
+  supplierName: string;
+  supplierTaxId: string;
+  invoiceNumber: string;
+  sourceModule: 'ARMAZEM_WMS' | 'CMMS_OFICINA' | 'OPERACOES_FROTA' | 'GERAL';
+  warehouseMovementId?: string;
+  issueDate: string;
+  dueDate: string;
+  totalAmountAoa: number;
+  paidAmountAoa: number;
+  remainingAmountAoa: number;
+  status: 'ABERTO' | 'PARCIAL' | 'LIQUIDADO' | 'VENCIDO';
+  payments: SupplierPaymentInstallment[];
+  notes?: string;
+}
+
+/* =========================================================================
+   DOMAIN MODELS: DESPESAS DE CIRCULAÇÃO & LEITURA OCR (BLOCO 2 - OPÇÃO B)
+   ========================================================================= */
+
+export type CirculationExpenseCategory =
+  | 'COMBUSTIVEL'
+  | 'PORTAGEM'
+  | 'AVARIA_ESTRADA'
+  | 'GASOSA'
+  | 'MULTA'
+  | 'ALIMENTACAO'
+  | 'ADUANA_BASCULA'
+  | 'OUTROS';
+
+export interface CirculationExpense {
+  id: string;
+  expenseNumber: string; // ex: DC-2026-001
+  date: string; // YYYY-MM-DD
+  category: CirculationExpenseCategory;
+  vehicleId: string;
+  vehiclePlate: string;
+  driverId?: string;
+  driverName?: string;
+  orderId?: string;
+  trackingCode?: string;
+  description: string;
+  location: string;
+  amountAoa: number;
+  liters?: number;
+  receiptNumber?: string;
+  supplierName?: string;
+  paymentMethod: 'FUNDO_MANEIO' | 'CARTAO_FROTA' | 'CAIXA_OPERACIONAL' | 'TRANSFERENCIA';
+  ocrExtracted?: boolean;
+  ocrRawText?: string;
+  status: 'REGISTADO' | 'CONCILIADO' | 'REEMBOLSAR';
+  linkedCashAdvanceId?: string;
+  linkedCashAdvanceExpenseId?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+
 

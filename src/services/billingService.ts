@@ -4,10 +4,11 @@
  * Inclui Gestão Dinâmica de Tarifas e Modalidades pelo Diretor & Copiloto IA
  */
 
-import { Invoice, TransportOrder } from '../types';
+import { AgtCustomer, Invoice, TransportOrder } from '../types';
 import { db } from './storage';
 import { dbFirestore } from './firebase';
 import { doc, setDoc } from 'firebase/firestore';
+import { agtBillingService, SEED_CUSTOMERS_ANGOLA } from './agtBillingService';
 
 export interface PricingConfig {
   baseRatePerKm: number; // Tarifa base em Kz/km para carga geral pesada
@@ -323,8 +324,8 @@ export class BillingService {
   }
 
   /**
-   * Confirms payment of Proforma and issues Certified Tax Invoice (Fatura Final)
-   * This unlocks the order to be dispatched into Operação & Despacho!
+   * Confirms payment of Proforma and issues Certified Tax Invoice (Fatura Final AGT)
+   * Unifica automaticamente com agtBillingService (A.1) e liberta o pedido para Operação & Despacho!
    */
   public async convertToFinalTaxInvoice(invoiceId: string): Promise<{ invoice: Invoice; order: TransportOrder }> {
     const invoices = await db.getInvoices();
@@ -335,46 +336,124 @@ export class BillingService {
     const order = orders.find((o) => o.id === inv.orderId);
     if (!order) throw new Error('Pedido associado não encontrado');
 
-    // Upgrade invoice
+    // Sincronizar / emitir Fatura Certificada AGT unificada (evita duplicação se já existir)
+    let linkedAgt = agtBillingService
+      .getInvoices()
+      .find(
+        (a) =>
+          (inv.agtInvoiceId && a.id === inv.agtInvoiceId) ||
+          (order.billedInvoiceId && a.id === order.billedInvoiceId) ||
+          (a.linkedOrderIds && a.linkedOrderIds.includes(order.id))
+      );
+
+    if (!linkedAgt) {
+      const matchedSeed = SEED_CUSTOMERS_ANGOLA.find(
+        (c) =>
+          c.taxRegistrationNumber.trim().toLowerCase() === order.clientTaxId.trim().toLowerCase() ||
+          c.name.trim().toLowerCase() === order.clientName.trim().toLowerCase()
+      );
+
+      const customer: AgtCustomer = matchedSeed || {
+        id: `cli-auto-${order.clientTaxId.replace(/[^a-zA-Z0-9]/g, '') || Date.now()}`,
+        name: order.clientName,
+        taxRegistrationNumber: order.clientTaxId || '999999999',
+        vatRegime: 'GERAL',
+        isLargeTaxpayer: false,
+        isPublicEntity: false,
+        address: {
+          street: order.originCity || 'Luanda',
+          city: order.originCity || 'Luanda',
+          province: 'Luanda',
+          country: 'AO',
+        },
+        email: '',
+        phone: '',
+      };
+
+      try {
+        linkedAgt = await agtBillingService.issueGroupedInvoice({
+          orders: [order],
+          customer,
+          documentType: 'FT',
+          vatCategory: inv.taxVatRate === 0 ? 'ISE' : 'NOR',
+        });
+      } catch (err) {
+        console.warn('Aviso ao sincronizar fatura AGT unificada:', err);
+      }
+    }
+
+    if (linkedAgt && linkedAgt.paymentStatus !== 'PAGO') {
+      try {
+        const remaining = Math.max(0, linkedAgt.finalPayableAoa - (linkedAgt.paidAmountAoa || 0));
+        if (remaining > 0) {
+          await agtBillingService.registerInvoicePayment(
+            linkedAgt.id,
+            remaining,
+            `PAG-${inv.invoiceNumber.replace('PRF', 'FT')}`
+          );
+        }
+      } catch (err) {
+        console.warn('Aviso ao liquidar fatura AGT unificada:', err);
+      }
+    }
+
+    // Upgrade legacy invoice record pointing to certified AGT invoice
     inv.type = 'FATURA_FINAL';
-    inv.invoiceNumber = inv.invoiceNumber.replace('PRF', 'FT');
+    inv.invoiceNumber = linkedAgt ? linkedAgt.documentNumber : inv.invoiceNumber.replace('PRF', 'FT');
     inv.status = 'PAGO';
+    if (linkedAgt) {
+      inv.agtInvoiceId = linkedAgt.id;
+      inv.agtDocumentNumber = linkedAgt.documentNumber;
+      inv.hashAgt = linkedAgt.hashControl;
+      order.billedInvoiceId = linkedAgt.id;
+    }
     await db.saveInvoice(inv);
 
-    // Update order status to 'pago'
+    // Manter order.status = 'pago' para libertar despacho em Operações
     order.status = 'pago';
     order.paidAt = new Date().toISOString();
     await db.saveOrder(order);
 
+    this.notify();
     return { invoice: inv, order };
   }
 
   /**
-   * Real-time Cost Reconciliation using actual GPS Telemetry
+   * Real-time Cost Reconciliation using actual GPS Telemetry (100% em AOA / Kwanzas)
    * Compares the estimated fuel surcharge against the actual fuel burned detected by GPS.
    */
   public async reconcileInvoiceWithGps(
     invoiceId: string,
     realFuelLitersBurned: number,
-    fuelPricePerLiter: number = 1.55
+    fuelPricePerLiter?: number
   ): Promise<Invoice> {
     const invoices = await db.getInvoices();
     const inv = invoices.find((i) => i.id === invoiceId);
     if (!inv) throw new Error('Fatura não encontrada');
 
-    const actualFuelCost = Math.round(realFuelLitersBurned * fuelPricePerLiter * 100) / 100;
+    const effectiveFuelPriceAoa =
+      fuelPricePerLiter && fuelPricePerLiter > 0
+        ? fuelPricePerLiter
+        : this.pricingConfig.fuelPricePerLiter;
+
+    const actualFuelCost = Math.round(realFuelLitersBurned * effectiveFuelPriceAoa * 100) / 100;
     inv.fuelCostDetectedGps = actualFuelCost;
     inv.status = 'CONCILIADO';
 
-    // Calculate actual margin realized
+    // Calculate actual margin realized strictly in AOA (Kwanzas)
     const orders = await db.getOrders();
     const order = orders.find((o) => o.id === inv.orderId);
-    if (order) {
-      const remainingMargin = order.totalAmount - actualFuelCost - order.tollEstimate - (order.distanceKm * 0.55);
+    if (order && order.totalAmount > 0) {
+      const operationalKmCostAoa =
+        order.distanceKm *
+        (this.pricingConfig.driverCostPerKm + this.pricingConfig.fleetDepreciationPerKm);
+      const remainingMargin =
+        order.totalAmount - actualFuelCost - (order.tollEstimate || 0) - operationalKmCostAoa;
       inv.realizedMarginPercent = Math.round((remainingMargin / order.totalAmount) * 1000) / 10;
     }
 
     await db.saveInvoice(inv);
+    this.notify();
     return inv;
   }
 

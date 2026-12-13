@@ -203,6 +203,8 @@ class MessageService {
   private unsubscribeFirestore: (() => void) | null = null;
   private listeners: ((messages: InternalMessage[]) => void)[] = [];
   private pollIntervalId: any = null;
+  private firestoreConnected = false;
+  private lastServerSyncAt = 0;
 
   constructor() {
     this.init();
@@ -284,7 +286,14 @@ class MessageService {
   private startServerSync() {
     if (typeof window === 'undefined') return;
 
-    const syncWithServer = async () => {
+    const syncWithServer = async (force = false) => {
+      const now = Date.now();
+      // Quando Firestore realtime está ativo, faz apenas reconciliação suave a cada 60s;
+      // em modo contingência offline do Firestore, sincroniza a cada 15s.
+      const minIntervalMs = this.firestoreConnected ? 60_000 : 15_000;
+      if (!force && now - this.lastServerSyncAt < minIntervalMs) return;
+      this.lastServerSyncAt = now;
+
       try {
         const res = await fetch('/api/messages');
         if (res.ok) {
@@ -298,17 +307,23 @@ class MessageService {
       }
     };
 
-    // Sincronização inicial de saída (enviar sementes/locais)
+    // Sincronização inicial de saída com armazenamento persistente em disco do servidor
     fetch('/api/messages/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: this.messages }),
-    }).catch(() => {});
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.messages)) {
+          this.mergeMessages(data.messages);
+        }
+      })
+      .catch(() => {});
 
-    // Polling rápido e leve a cada 3 segundos
-    syncWithServer();
+    syncWithServer(true);
     if (!this.pollIntervalId) {
-      this.pollIntervalId = setInterval(syncWithServer, 3000);
+      this.pollIntervalId = setInterval(() => syncWithServer(false), 15_000);
     }
   }
 
@@ -320,6 +335,7 @@ class MessageService {
       this.unsubscribeFirestore = onSnapshot(
         q,
         (snapshot) => {
+          this.firestoreConnected = true;
           if (!snapshot.empty) {
             const firestoreMsgs: InternalMessage[] = [];
             snapshot.forEach((docSnap) => {
@@ -334,11 +350,13 @@ class MessageService {
           }
         },
         (error) => {
+          this.firestoreConnected = false;
           // Fallback gracioso caso Firestore esteja temporariamente inacessível
           console.warn('Firestore messages stream notice:', error.message);
         }
       );
     } catch (err: any) {
+      this.firestoreConnected = false;
       console.warn('Firestore messages init error:', err?.message);
     }
   }

@@ -5,29 +5,67 @@
  * combustível de emergência, taxas aduaneiras e acerto final com a tesouraria).
  */
 
-import { TripCashAdvance, TripExpense, ExpenseCategory, AdvanceStatus } from '../types';
+import {
+  TripCashAdvance,
+  TripExpense,
+  ExpenseCategory,
+  CirculationExpenseCategory,
+} from '../types';
 import { correlatedDataService } from './correlatedDataService';
+import { circulationExpenseService } from './circulationExpenseService';
+import { db } from './storage';
 import { dbFirestore } from './firebase';
 import {
   collection,
   doc,
   getDocs,
   setDoc,
-  deleteDoc,
   onSnapshot,
   writeBatch,
 } from 'firebase/firestore';
 
 const CASH_ADVANCE_STORAGE_KEY = 'NEXXUS_TRIP_CASH_ADVANCES_V1';
 
+function mapTripExpenseCategory(cat: ExpenseCategory): CirculationExpenseCategory {
+  switch (cat) {
+    case 'portagem':
+      return 'PORTAGEM';
+    case 'pesagem_bascula':
+    case 'taxa_aduaneira':
+      return 'ADUANA_BASCULA';
+    case 'alimentacao_estadia':
+      return 'ALIMENTACAO';
+    case 'combustivel_emergencia':
+      return 'COMBUSTIVEL';
+    case 'borracheiro_mecanica':
+      return 'AVARIA_ESTRADA';
+    default:
+      return 'OUTROS';
+  }
+}
+
 export class CashAdvanceService {
   private advances: TripCashAdvance[] = [];
+  private listeners = new Set<() => void>();
   private isCloudSyncing = false;
 
   constructor() {
     this.loadFromStorage();
     this.initFirestoreSync().catch((err) => {
       console.debug('CashAdvanceService Firestore init notice:', err);
+    });
+  }
+
+  public subscribe(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  private notify() {
+    this.listeners.forEach((cb) => {
+      try {
+        cb();
+      } catch {}
     });
   }
 
@@ -45,12 +83,14 @@ export class CashAdvanceService {
       } else {
         this.advances = snap.docs.map((d) => d.data() as TripCashAdvance);
         this.saveToStorage();
+        this.notify();
       }
 
       onSnapshot(collection(dbFirestore, 'cashAdvances'), (snapshot) => {
         if (!snapshot.empty) {
           this.advances = snapshot.docs.map((d) => d.data() as TripCashAdvance);
           this.saveToStorage();
+          this.notify();
         }
       });
     } catch (e) {
@@ -278,9 +318,43 @@ export class CashAdvanceService {
     advance.status = 'EM_TRANSITO';
 
     this.saveToStorage();
+    this.notify();
     setDoc(doc(dbFirestore, 'cashAdvances', advance.id), JSON.parse(JSON.stringify(advance)), {
       merge: true,
     }).catch((e) => console.warn('Erro ao atualizar despesa no Firestore:', e));
+
+    // Sincronização automática Fundo de Maneio -> Despesas de Circulação (A.4)
+    try {
+      let vehicleId = 'veh-01';
+      let vehiclePlate = 'FROTA-EM-ROTA';
+      const [orders, vehicles] = await Promise.all([db.getOrders(), db.getVehicles()]);
+      const matchedOrder = orders.find((o) => o.id === orderId);
+      if (matchedOrder?.assignedVehicleId) {
+        vehicleId = matchedOrder.assignedVehicleId;
+        const matchedVeh = vehicles.find((v) => v.id === matchedOrder.assignedVehicleId);
+        if (matchedVeh) vehiclePlate = matchedVeh.plate;
+      }
+
+      await circulationExpenseService.upsertFromCashAdvance({
+        advanceId: advance.id,
+        cashAdvanceExpenseId: newExp.id,
+        date: newExp.registeredAt.slice(0, 10),
+        category: mapTripExpenseCategory(expense.category),
+        vehicleId,
+        vehiclePlate,
+        driverId: advance.driverId,
+        driverName: advance.driverName,
+        orderId,
+        trackingCode: advance.trackingCode,
+        description: expense.description,
+        location: expense.location,
+        amountAoa: expense.amountAoa,
+        receiptNumber: expense.receiptNumber,
+        createdBy: expense.registeredBy,
+      });
+    } catch (syncErr) {
+      console.debug('CashAdvance -> CirculationExpense sync notice:', syncErr);
+    }
 
     await correlatedDataService.saveRecord({
       originModule: 'app-motorista',
@@ -308,6 +382,7 @@ export class CashAdvanceService {
     advance.status = 'PRESTACAO_SUBMETIDA';
     advance.closedAt = new Date().toISOString();
     this.saveToStorage();
+    this.notify();
     setDoc(doc(dbFirestore, 'cashAdvances', advance.id), JSON.parse(JSON.stringify(advance)), {
       merge: true,
     }).catch((e) => console.warn('Erro ao atualizar prestação no Firestore:', e));
@@ -344,9 +419,15 @@ export class CashAdvanceService {
     advance.auditedBy = auditedBy;
     advance.auditNotes = notes;
     this.saveToStorage();
+    this.notify();
     setDoc(doc(dbFirestore, 'cashAdvances', advance.id), JSON.parse(JSON.stringify(advance)), {
       merge: true,
     }).catch((e) => console.warn('Erro ao liquidar fundo de maneio no Firestore:', e));
+
+    // Conciliar automaticamente as despesas de circulação associadas (A.4)
+    try {
+      await circulationExpenseService.reconcileByCashAdvanceOrder(orderId, advance.id);
+    } catch {}
 
     return advance;
   }

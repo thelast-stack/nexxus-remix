@@ -22,6 +22,13 @@ export const CLUSTERS: Record<ClusterId, ClusterMeta> = {
     badgeBg: 'rgba(111, 163, 122, 0.15)',
     border: 'rgba(111, 163, 122, 0.4)',
   },
+  armazem: {
+    id: 'armazem',
+    label: 'Armazém Central & WMS',
+    color: '#06B6D4',
+    badgeBg: 'rgba(6, 182, 212, 0.15)',
+    border: 'rgba(6, 182, 212, 0.4)',
+  },
   motoristas: {
     id: 'motoristas',
     label: 'Motoristas & Segurança',
@@ -225,7 +232,7 @@ export const MODULES: ModuleDefinition[] = [
   },
   {
     id: 'armazem',
-    cat: 'frota',
+    cat: 'armazem',
     name: 'Armazém Central, Peças & WMS',
     shortName: 'Armazém & WMS',
     desc: 'Gestão completa de armazém e peças pesadas OEM: catálogo SKU com localização física, controlo de entradas por faturas de fornecedor, saídas requisitadas com baixa automática para Ordens de Trabalho do CMMS e apropriação no Controle Financeiro (DRE).',
@@ -457,6 +464,7 @@ export const DIAGRAM_ROW1: (ModuleId | 'core')[] = [
 export const DIAGRAM_ROW2: (ModuleId | 'core')[] = [
   'frota',
   'manutencao',
+  'armazem',
   'checklist',
   'pneus',
   'combustivel',
@@ -474,6 +482,9 @@ export const DIAGRAM_EDGES: [ModuleId | 'core', ModuleId | 'core'][] = [
   ['ocorrencias', 'dashboard'],
   ['dashboard', 'core'],
   ['manutencao', 'frota'],
+  ['armazem', 'manutencao'],
+  ['armazem', 'proforma'],
+  ['armazem', 'dashboard'],
   ['videotelemetria', 'motoristas'],
   ['frota', 'planeamento'],
   ['checklist', 'planeamento'],
