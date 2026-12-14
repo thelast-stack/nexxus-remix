@@ -4,6 +4,9 @@
  * RH ↔ Motoristas ↔ Oficina CMMS ↔ Operações/Despacho ↔ Comercial ↔ Direção Geral
  * 
  * Sincronização em tempo real com Firebase Firestore + cache resiliente local
+ * 
+ * MAPA MESTRE v2.4 — Fase 0: fetch → authFetch (Bearer token Firebase)
+ * Todas as chamadas a /api/messages agora incluem header Authorization.
  */
 
 import {
@@ -16,6 +19,7 @@ import {
   limit,
 } from 'firebase/firestore';
 import { dbFirestore } from './firebase';
+import { authFetch } from '../lib/firebase';
 import { InternalMessage, UserRole } from '../types';
 
 const MESSAGES_STORAGE_KEY = 'NEXXUS_INTERNAL_MESSAGES_V2';
@@ -295,7 +299,8 @@ class MessageService {
       this.lastServerSyncAt = now;
 
       try {
-        const res = await fetch('/api/messages');
+        // MAPA MESTRE v2.4: authFetch envia Bearer token Firebase
+        const res = await authFetch('/api/messages');
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.messages)) {
@@ -308,7 +313,7 @@ class MessageService {
     };
 
     // Sincronização inicial de saída com armazenamento persistente em disco do servidor
-    fetch('/api/messages/sync', {
+    authFetch('/api/messages/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: this.messages }),
@@ -452,8 +457,9 @@ class MessageService {
     }
 
     // 3. Gravação redundante no servidor Express (sincronização cross-device instantânea)
+    // MAPA MESTRE v2.4: authFetch envia Bearer token Firebase
     try {
-      await fetch('/api/messages/send', {
+      await authFetch('/api/messages/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: newMessage }),
@@ -500,9 +506,9 @@ class MessageService {
         }
       }
 
-      // Atualizar no Servidor
+      // Atualizar no Servidor — MAPA MESTRE v2.4: authFetch
       try {
-        await fetch('/api/messages/read', {
+        await authFetch('/api/messages/read', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ messageIds, userId }),
