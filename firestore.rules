@@ -1,8 +1,252 @@
 rules_version = '2';
+
+// ===================================================================
+// NEXXUS ERP — Firestore Rules (Mapa Mestre v2.4)
+// RBAC baseado em custom claims Firebase: request.auth.token.role
+//
+// Antes de aplicar em produção:
+//   1. Configurar custom claims via adminAuth.setCustomUserClaims(uid, { role, department, costCenter })
+//   2. Testar em ambiente de staging com todos os papéis
+//   3. Rollout gradual por colecção (comentar esta versão e usar a anterior como fallback)
+//
+// Princípio: qualquer colecção NÃO listada explicitamente fica bloqueada (default deny).
+// ===================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---------- Funções auxiliares ----------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userRole() {
+      return request.auth.token.role;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && userRole() == role;
+    }
+
+    function hasAnyRole(roles) {
+      return isAuthenticated() && roles.has(userRole());
+    }
+
+    function isAdmin() {
+      return hasAnyRole(['admin', 'director_general', 'it_admin']);
+    }
+
+    function isAuditor() {
+      return hasAnyRole(['admin', 'director_general', 'auditor']);
+    }
+
+    // Direções herdam leitura de tudo (não escrita directa — passam pelos serviços)
+    function isDirector() {
+      return hasAnyRole([
+        'admin', 'director_general',
+        'operations_director', 'fleet_director', 'commercial_director',
+        'finance_director', 'hr_director', 'procurement_director',
+        'hse_director', 'it_director', 'legal_director'
+      ]);
+    }
+
+    // ---------- Audit logs (transversal) ----------
+    // Escrita por qualquer utilizador autenticado (via middleware); leitura só auditoria
+    match /audit_logs/{id} {
+      allow read: if isAuditor();
+      allow create: if isAuthenticated();
+      allow update, delete: if false; // imutável
+    }
+
+    // ---------- Notificações ----------
+    match /notifications/{id} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // ---------- Messages (chat — migrado de RAM em Fase 0) ----------
+    match /messages/{id} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update, delete: if hasAnyRole(['admin', 'operations_manager']);
+    }
+
+    // ---------- Domínio CORE: organization, users, parameters ----------
+    match /organization/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'it_admin', 'director_general']);
+    }
+    match /app_parameters/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'it_admin']);
+    }
+
+    // ---------- Domínio CRM: clients, leads, opportunities, contracts ----------
+    match /clients/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'commercial_director', 'commercial_manager', 'commercial_agent']);
+    }
+    match /leads/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'commercial_director', 'commercial_manager', 'commercial_agent']);
+    }
+    match /opportunities/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'commercial_director', 'commercial_manager', 'commercial_agent']);
+    }
+    match /commercial_contracts/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'commercial_director', 'commercial_manager', 'legal_director']);
+    }
+
+    // ---------- Domínio TMS: orders, trips, routes, POD ----------
+    match /orders/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'operations_director', 'operations_manager', 'traffic_controller', 'dispatcher']);
+    }
+    match /trips/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'operations_director', 'operations_manager', 'traffic_controller', 'dispatcher', 'driver']);
+    }
+    match /pod/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'operations_director', 'operations_manager', 'driver']);
+    }
+    match /occurrences/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'operations_director', 'operations_manager', 'traffic_controller', 'driver', 'hse_director']);
+    }
+
+    // ---------- Domínio WMS: items, locations, movements ----------
+    // Nota: o WMS principal já está em Postgres/Drizzle. Firestore usado só para cache/sync.
+    match /wms_cache/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'operations_director', 'warehouse_manager', 'warehouse_operator']);
+    }
+
+    // ---------- Domínio CMMS: work orders (legado Firestore) ----------
+    match /work_orders/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'fleet_director', 'maintenance_manager', 'mechanic']);
+    }
+
+    // ---------- Domínio FLEET: vehicles ----------
+    match /vehicles/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'fleet_director', 'fleet_manager']);
+    }
+
+    // ---------- Domínio FUEL: fuel transactions ----------
+    match /fuel_transactions/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'fleet_director', 'fuel_manager', 'driver']);
+    }
+
+    // ---------- Domínio PROC: suppliers, purchase orders ----------
+    match /suppliers/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'procurement_director', 'procurement_manager', 'buyer']);
+    }
+    match /purchase_orders/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'procurement_director', 'procurement_manager', 'buyer']);
+    }
+
+    // ---------- Domínio FMS: invoices (UNIFICADO em Fase 1), accounts ----------
+    // Durante a Fase 1, tanto 'invoices' como 'agtInvoices' apontam para as mesmas regras.
+    match /invoices/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'finance_director', 'finance_manager', 'billing_clerk']);
+    }
+    match /agtInvoices/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'finance_director', 'finance_manager', 'billing_clerk']);
+    }
+    match /journal_entries/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'finance_director', 'finance_manager', 'accountant']);
+    }
+    match /payments/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'finance_director', 'finance_manager', 'treasury_clerk']);
+    }
+
+    // ---------- Domínio HRMS: people (UNIFICADO em Fase 1), payroll ----------
+    // 'people' substitui 'drivers' + 'employees'. Durante a Fase 1, todos os três apontam para as mesmas regras.
+    match /people/{id} {
+      allow read: if isAuthenticated();
+      // Dados salariais/bancários só HR autorizado
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager', 'hr_specialist']);
+    }
+    match /drivers/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager', 'operations_director']);
+    }
+    match /employees/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager', 'hr_specialist']);
+    }
+    match /payroll/{id} {
+      allow read: if hasAnyRole(['admin', 'finance_director', 'finance_manager', 'hr_director', 'hr_manager']);
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager']);
+    }
+    match /attendance/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager', 'hr_specialist', 'operations_manager']);
+    }
+
+    // ---------- Domínio HSE: incidents, inspections ----------
+    match /incidents/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'hse_director', 'operations_director', 'operations_manager']);
+    }
+    match /inspections/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'hse_director']);
+    }
+
+    // ---------- Domínio LEGAL: contracts, licenses ----------
+    match /legal_contracts/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'legal_director']);
+    }
+    match /licenses/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'legal_director']);
+    }
+
+    // ---------- Domínio DMS: documents ----------
+    match /documents/{id} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated(); // validação fina por classification feita no serviço
+    }
+
+    // ---------- Domínio BI: snapshots, kpi_cache ----------
+    match /kpi_snapshots/{id} {
+      allow read: if isAuthenticated();
+      allow write: if hasAnyRole(['admin', 'finance_director', 'it_admin']);
+    }
+
+    // ---------- Domínio CTRL: alerts, escalations ----------
+    match /alerts/{id} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated(); // alerts podem ser gerados por vários serviços
+    }
+
+    // ---------- Dados sensíveis (acesso muito restrito) ----------
+    // Dados bancários, clínicos, disciplinares — só HR Director / Admin
+    match /sensitive_data/{id} {
+      allow read: if hasAnyRole(['admin', 'hr_director']);
+      allow write: if hasAnyRole(['admin', 'hr_director', 'hr_manager']);
+    }
+
+    // ---------- DEFAULT DENY ----------
+    // Qualquer colecção não listada acima é negada.
+    // Isto é intencional — força declaração explícita de novas colecções.
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }
