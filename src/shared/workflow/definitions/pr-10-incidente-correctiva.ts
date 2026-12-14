@@ -1,17 +1,18 @@
+/** PR-10 — Incidente até acção correctiva */
 import type { ProcessDefinition } from '../engine';
 export const PR_10_INCIDENTE_CORRECTIVA: ProcessDefinition = {
   code: 'PR-10', name: 'Incidente até acção correctiva', domain: 'HSE',
-  initialState: 'incidente_registado', terminalStates: ['fechado_verificado','arquivado'],
-  states: ['incidente_registado','em_classificacao','em_investigacao','causa_identificada','accao_definida','accao_em_execucao','accao_concluida','eficacia_verificada','fechado_verificado','arquivado'],
-  evidenceTypes: { incidente: 'Registo de incidente', classificacao: 'Classificação de gravidade', investigacao: 'Relatório de investigação', causa: 'Análise de causa raiz', accao: 'Plano de acção correctiva', execucao: 'Evidência de execução', verificacao: 'Verificação de eficácia' },
+  initialState: 'incidente_registado', terminalStates: ['encerrado','cancelado'],
+  states: ['incidente_registado','em_investigacao','causa_identificada','nc_aberta','plano_acao_definido','acao_executada','eficacia_verificada','encerrado','cancelado'],
+  evidenceTypes: { incidente:'Relatório incidente', investigacao:'Investigação', causa:'Análise causa', nc:'Não conformidade', plano:'Plano acção', execucao:'Execução acção', verificacao:'Verificação eficácia' },
   transitions: [
-    { from: 'incidente_registado', to: 'em_classificacao', action: 'classificar', allowedRoles: ['admin','hse_director'] },
-    { from: 'em_classificacao', to: 'em_investigacao', action: 'iniciar_investigacao', allowedRoles: ['admin','hse_director'], requiredEvidence: ['classificacao'] },
-    { from: 'em_investigacao', to: 'causa_identificada', action: 'identificar_causa', allowedRoles: ['admin','hse_director','quality_manager'], requiredEvidence: ['investigacao','causa'] },
-    { from: 'causa_identificada', to: 'accao_definida', action: 'definir_accao', allowedRoles: ['admin','hse_director','quality_manager'], requiredEvidence: ['accao'] },
-    { from: 'accao_definida', to: 'accao_em_execucao', action: 'iniciar_accao', allowedRoles: ['admin','operations_manager'] },
-    { from: 'accao_em_execucao', to: 'accao_concluida', action: 'concluir_accao', allowedRoles: ['admin','operations_manager'], requiredEvidence: ['execucao'] },
-    { from: 'accao_concluida', to: 'eficacia_verificada', action: 'verificar_eficacia', allowedRoles: ['admin','hse_director','quality_manager'], requiredEvidence: ['verificacao'] },
-    { from: 'eficacia_verificada', to: 'fechado_verificado', action: 'fechar', allowedRoles: ['admin','hse_director'] },
+    { from:'incidente_registado', to:'em_investigacao', action:'iniciar_investigacao', allowedRoles:['admin','hse_director','operations_manager'], requiredEvidence:['incidente'] },
+    { from:'em_investigacao', to:'causa_identificada', action:'identificar_causa', allowedRoles:['admin','hse_director'], requiredEvidence:['investigacao','causa'] },
+    { from:'causa_identificada', to:'nc_aberta', action:'abrir_nc', allowedRoles:['admin','quality_manager','hse_director'], requiredEvidence:['nc'] },
+    { from:'nc_aberta', to:'plano_acao_definido', action:'definir_plano', allowedRoles:['admin','quality_manager','hse_director'], requiredEvidence:['plano'] },
+    { from:'plano_acao_definido', to:'acao_executada', action:'executar_acao', allowedRoles:['admin','operations_manager'], requiredEvidence:['execucao'] },
+    { from:'acao_executada', to:'eficacia_verificada', action:'verificar_eficacia', allowedRoles:['admin','quality_manager','hse_director'], requiredEvidence:['verificacao'] },
+    { from:'eficacia_verificada', to:'encerrado', action:'encerrar', allowedRoles:['admin','hse_director'] },
+    { from:'causa_identificada', to:'encerrado', action:'encerrar_sem_nc', allowedRoles:['admin','hse_director'] },
   ],
 };

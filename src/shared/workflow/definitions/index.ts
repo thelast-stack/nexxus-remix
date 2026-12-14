@@ -2,6 +2,7 @@
  * Registry de todos os processos ponta-a-ponta.
  * PR-01 a PR-10 — todos implementados.
  */
+
 import type { ProcessDefinition } from '../engine';
 import { PR_01_CARGA_GERAL } from './pr-01-carga-geral';
 import { PR_02_CONTENTORES } from './pr-02-contentores';
