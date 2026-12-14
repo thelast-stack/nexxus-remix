@@ -1,23 +1,19 @@
 /**
  * HRMS — Serviço unificado de pessoas.
  *
- * Facade que apresenta uma fonte única para motoristas + empregados,
- * lendo de ambas as colecções legadas durante a transição.
+ * Facade que apresenta uma fonte única para motoristas e empregados,
+ * lendo de ambas as colecções legadas (drivers + employees) durante
+ * a transição A.2.
  */
 
 import { driverService } from '../../services/driverService';
 import { employeeService } from '../../services/employeeService';
-import {
-  type UnifiedPerson,
-  type PersonRole,
-  fromLegacyDriver,
-  fromLegacyEmployee,
-} from './types';
+import { db } from '../../services/storage';
+import { type UnifiedPerson, fromLegacyDriver, fromLegacyEmployee } from './types';
 
 /**
- * Lê todas as pessoas de ambas as fontes legadas e devuelve-as unificadas.
- * Desduplicação: se um Driver tem employeeId correspondente a um Employee,
- * funde-os num único UnifiedPerson com roles=['driver'].
+ * Lê todas as pessoas de ambas as fontes e devolve unificadas.
+ * Desduplicação: se um driver tem employeeId correspondente, funde-os.
  */
 export async function getAllPeople(): Promise<UnifiedPerson[]> {
   const drivers = await driverService.getDrivers();
@@ -25,48 +21,28 @@ export async function getAllPeople(): Promise<UnifiedPerson[]> {
 
   const peopleMap = new Map<string, UnifiedPerson>();
 
-  // 1. Carregar employees primeiro
+  // Adicionar empregados primeiro
   for (const emp of employees) {
     const person = fromLegacyEmployee(emp);
     peopleMap.set(emp.id, person);
   }
 
-  // 2. Carregar drivers, fundindo com employees existentes
+  // Adicionar/fundir motoristas
   for (const drv of drivers) {
-    const linkedEmpId = drv.employeeId;
+    const person = fromLegacyDriver(drv);
+    const empId = drv.employeeId;
 
-    if (linkedEmpId && peopleMap.has(linkedEmpId)) {
-      // Fundir: o employee já existe, adicionar role de driver
-      const existing = peopleMap.get(linkedEmpId)!;
-      const roles = new Set<PersonRole>([...existing.roles, 'driver']);
-      const merged: UnifiedPerson = {
-        ...existing,
-        roles: Array.from(roles),
-        // Manter campos do driver que são mais específicos
-        licenseNumber: drv.licenseNumber || existing.licenseNumber,
-        tachographCardNumber: drv.tachographCardNumber || existing.tachographCardNumber,
-        cardExpiryDate: drv.cardExpiryDate || existing.cardExpiryDate,
-        camExpiryDate: drv.camExpiryDate || existing.camExpiryDate,
-        assignedVehicleId: drv.assignedVehicleId || existing.assignedVehicleId,
-        driverStatus: drv.status as any || existing.driverStatus,
-        drivingHoursToday: drv.drivingHoursToday ?? existing.drivingHoursToday,
-        drivingHoursWeekly: drv.drivingHoursWeekly ?? existing.drivingHoursWeekly,
-        restTimeHoursToday: drv.restTimeHoursToday ?? existing.restTimeHoursToday,
-        safetyScore: drv.safetyScore ?? existing.safetyScore,
-        iban: drv.iban || existing.iban,
-        bankName: drv.bankName || existing.bankName,
-        baseSalaryAoa: drv.baseSalaryEur || existing.baseSalaryAoa,
-        legacyDriverId: drv.id,
-      };
-      // Se tem role de driver e não tem primaryRole específica, usar driver
-      if (merged.primaryRole === 'other' || !merged.primaryRole) {
-        merged.primaryRole = 'driver';
-        merged.roleTitle = merged.roleTitle || 'Motorista';
-      }
-      peopleMap.set(linkedEmpId, merged);
+    if (empId && peopleMap.has(empId)) {
+      // Fundir: o empregado já existe, adicionar dados de motorista
+      const existing = peopleMap.get(empId)!;
+      existing.role = 'both';
+      existing.driver = person.driver;
+      if (!existing.iban) existing.iban = person.iban;
+      if (!existing.bankName) existing.bankName = person.bankName;
+      if (!existing.baseSalary) existing.baseSalary = person.baseSalary;
+      existing.status = person.status;
     } else {
-      // Driver sem employee correspondente — criar pessoa standalone
-      const person = fromLegacyDriver(drv);
+      // Motorista sem empregado correspondente
       peopleMap.set(drv.id, person);
     }
   }
@@ -74,88 +50,36 @@ export async function getAllPeople(): Promise<UnifiedPerson[]> {
   return Array.from(peopleMap.values());
 }
 
-/**
- * Devolve pessoas por papel.
- */
-export async function getPeopleByRole(role: PersonRole): Promise<UnifiedPerson[]> {
-  const all = await getAllPeople();
-  return all.filter((p) => p.roles.includes(role));
-}
-
-/**
- * Devolve apenas motoristas (atalho comum).
- */
-export async function getDrivers(): Promise<UnifiedPerson[]> {
-  return getPeopleByRole('driver');
-}
-
-/**
- * Devolve uma pessoa por ID.
- */
 export async function getPersonById(id: string): Promise<UnifiedPerson | null> {
   const all = await getAllPeople();
-  return all.find((p) => p.id === id || p.legacyDriverId === id || p.legacyEmployeeId === id) || null;
+  return all.find((p) => p.id === id || p.employeeNumber === id) || null;
 }
 
-/**
- * Devolve uma pessoa por número de funcionário.
- */
-export async function getPersonByEmployeeNumber(empNum: string): Promise<UnifiedPerson | null> {
+export async function getDrivers(): Promise<UnifiedPerson[]> {
   const all = await getAllPeople();
-  const clean = empNum.trim().toUpperCase();
-  return all.find((p) => p.employeeNumber?.toUpperCase() === clean) || null;
+  return all.filter((p) => p.role === 'driver' || p.role === 'both');
 }
 
-/**
- * Estatísticas para Dashboard RH.
- */
-export async function getPeopleStats(): Promise<{
-  total: number;
-  byRole: Record<string, number>;
-  byStatus: Record<string, number>;
-  driversAvailable: number;
-  driversOnRoute: number;
-  driversBlocked: number;
-}> {
+export async function getEmployees(): Promise<UnifiedPerson[]> {
   const all = await getAllPeople();
-  const byRole: Record<string, number> = {};
-  const byStatus: Record<string, number> = {};
-  let driversAvailable = 0;
-  let driversOnRoute = 0;
-  let driversBlocked = 0;
-
-  for (const person of all) {
-    for (const role of person.roles) {
-      byRole[role] = (byRole[role] || 0) + 1;
-    }
-    byStatus[person.status] = (byStatus[person.status] || 0) + 1;
-
-    if (person.roles.includes('driver')) {
-      if (person.driverStatus === 'disponivel') driversAvailable++;
-      else if (person.driverStatus === 'em_rota') driversOnRoute++;
-      else if (person.driverStatus === 'bloqueado_horas') driversBlocked++;
-    }
-  }
-
-  return {
-    total: all.length,
-    byRole,
-    byStatus,
-    driversAvailable,
-    driversOnRoute,
-    driversBlocked,
-  };
+  return all.filter((p) => p.role === 'employee' || p.role === 'both');
 }
 
-// Escritas delegam para serviços legados
-export async function registerDriver(data: Parameters<typeof driverService.registerDriver>[0]) {
+// Escritas — delegam para legado
+export async function registerDriver(data: Partial<import('../../types').Driver>) {
   return driverService.registerDriver(data);
 }
 
-export function registerEmployee(data: Parameters<typeof employeeService.registerEmployee>[0]) {
-  return employeeService.registerEmployee(data);
+export async function checkCompliance(driverId: string) {
+  const driver = await driverService.getDriverById(driverId);
+  if (!driver) throw new Error('Motorista não encontrado');
+  return driverService.checkCompliance(driver);
 }
 
-export function suggestNextEmployeeNumber(roleKey: string): string {
-  return employeeService.suggestNextEmployeeNumber(roleKey);
+export async function recordRestPeriod(driverId: string, restHours: number) {
+  return driverService.recordRestPeriod(driverId, restHours);
+}
+
+export async function unblockDriver(driverId: string, reason?: string) {
+  return driverService.unblockDriver(driverId, reason);
 }

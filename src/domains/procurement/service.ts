@@ -1,60 +1,86 @@
 /**
- * PROC — Serviço de Procurement.
+ * PROC — Procurement e fornecedores.
  *
- * Extrai procurement do WMS como domínio autónomo.
- * Durante a transição, delega para o wmsProcurementRouter legado onde aplicável.
+ * Extrai o módulo de procurement do WMS como domínio autónomo.
+ * O router actual (wmsProcurementRouter.ts) já existe e é usado pelo WMS.
+ * Este serviço fornece uma camada de domínio que pode ser usada independentemente.
+ *
+ * Dono funcional: Direcção de Procurement
+ * Migração: Fase 1 (extrair de WMS como domínio autónomo)
  */
-import type { Supplier, PurchaseOrder, ProcStats } from './types';
 
-// Placeholder — durante a transição, os dados vivem no WMS Postgres.
-// Este serviço será ligado ao wmsProcurementRouter legado na Fase 2.
-
-const suppliers: Supplier[] = [];
-const purchaseOrders: PurchaseOrder[] = [];
-
-export function getAllSuppliers(): Supplier[] {
-  return [...suppliers];
+export interface Supplier {
+  id: string;
+  name: string;
+  taxId: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  category: string;
+  status: 'ativo' | 'inativo' | 'bloqueado';
+  rating?: number;
+  createdAt: string;
 }
 
-export function getSupplierById(id: string): Supplier | undefined {
-  return suppliers.find((s) => s.id === id);
+export interface PurchaseOrder {
+  id: string;
+  orderNumber: string;
+  supplierId: string;
+  supplierName: string;
+  items: Array<{
+    itemId: string;
+    description: string;
+    quantity: number;
+    unit: string;
+    unitPrice: number;
+    totalPrice: number;
+  }>;
+  totalAmount: number;
+  currency: 'AOA' | 'EUR' | 'USD';
+  status: 'rascunho' | 'enviada' | 'confirmada' | 'recebida' | 'cancelada';
+  requestedBy: string;
+  approvedBy?: string;
+  createdAt: string;
+  expectedDate?: string;
+  receivedDate?: string;
 }
 
-export function getAllPurchaseOrders(): PurchaseOrder[] {
-  return [...purchaseOrders];
+export interface PurchaseRequisition {
+  id: string;
+  requisitionNumber: string;
+  requestedBy: string;
+  department: string;
+  items: Array<{
+    description: string;
+    quantity: number;
+    unit: string;
+    estimatedPrice?: number;
+    notes?: string;
+  }>;
+  status: 'pendente' | 'aprovada' | 'rejeitada' | 'convertida';
+  budgetCode?: string;
+  createdAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  linkedPurchaseOrderId?: string;
 }
 
-export function getProcStats(): ProcStats {
-  return {
-    totalSuppliers: suppliers.length,
-    activeSuppliers: suppliers.filter((s) => s.status === 'ativo').length,
-    totalOpenPOs: purchaseOrders.filter((p) => p.status !== 'recebida' && p.status !== 'cancelada').length,
-    totalPendingApproval: purchaseOrders.filter((p) => p.status === 'submetida').length,
-    totalCommittedAoa: purchaseOrders
-      .filter((p) => p.status === 'aprovada' || p.status === 'adjudicada' || p.status === 'em_transito')
-      .reduce((sum, p) => sum + p.totalAoa, 0),
-  };
-}
+/**
+ * O procurement actual está integrado no wmsProcurementRouter.
+ * Este serviço delega para o WMS durante a transição.
+ * Na Fase 2, será extraído completamente.
+ */
+export const procurementService = {
+  // Placeholder — na Fase 2, mover lógica de wmsProcurementRouter para aqui
+  async getSuppliers(): Promise<Supplier[]> {
+    // Delega para Firestore 'suppliers' (a ser criado se não existir)
+    return [];
+  },
 
-export function createSupplier(data: Omit<Supplier, 'id' | 'code' | 'createdAt'>): Supplier {
-  const supplier: Supplier = {
-    ...data,
-    id: `sup-${Date.now()}`,
-    code: `FOR-${String(suppliers.length + 1).padStart(3, '0')}`,
-    createdAt: new Date().toISOString(),
-  };
-  suppliers.push(supplier);
-  return supplier;
-}
+  async getPurchaseOrders(): Promise<PurchaseOrder[]> {
+    // Delega para Firestore 'purchase_orders' (a ser criado se não existir)
+    return [];
+  },
+};
 
-export function createPurchaseOrder(data: Omit<PurchaseOrder, 'id' | 'poNumber' | 'createdAt' | 'status'>): PurchaseOrder {
-  const po: PurchaseOrder = {
-    ...data,
-    id: `po-${Date.now()}`,
-    poNumber: `PO-2026-${String(purchaseOrders.length + 1).padStart(4, '0')}`,
-    status: 'rascunho',
-    createdAt: new Date().toISOString(),
-  };
-  purchaseOrders.push(po);
-  return po;
-}
+export default procurementService;

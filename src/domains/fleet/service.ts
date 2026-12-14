@@ -1,43 +1,59 @@
 /**
- * FLEET — Serviço de frota (facade).
- * Delega para fleetService legado.
+ * FLEET — Serviço de frota.
+ *
+ * Migra fleetService.ts para o domínio FLEET.
+ * Fonte: db.getVehicles() / db.getMaintenance() / db.getTires() / db.getFuelRecords().
  */
-import { fleetService } from '../../services/fleetService';
-import type { Vehicle, MaintenanceOrder } from '../../types';
-import type { FleetStats } from './types';
 
-export function getVehicles() { return fleetService.getVehicles(); }
-export function getVehicleById(id: string) { return fleetService.getVehicleById(id); }
-export function addVehicle(data: Partial<Vehicle>) { return fleetService.addVehicle(data); }
-export function updateVehicle(id: string, patch: Partial<Vehicle>) { return fleetService.updateVehicle(id, patch); }
-export function getMaintenanceOrders() { return fleetService.getMaintenanceOrders(); }
-export function createCmmsWorkOrder(data: Parameters<typeof fleetService.createCmmsWorkOrder>[0]) {
+import { fleetService } from '../../services/fleetService';
+import type { Vehicle, MaintenanceOrder, TireRecord, PreTripChecklist } from '../../types';
+
+export { type Vehicle, type MaintenanceOrder, type TireRecord, type PreTripChecklist } from '../../types';
+
+export async function getVehicles(): Promise<Vehicle[]> {
+  return fleetService.getVehicles();
+}
+
+export async function getVehicleById(id: string): Promise<Vehicle | undefined> {
+  return fleetService.getVehicleById(id);
+}
+
+export async function addVehicle(data: Partial<Vehicle>): Promise<Vehicle> {
+  return fleetService.addVehicle(data);
+}
+
+export async function updateVehicle(id: string, patch: Partial<Vehicle>): Promise<Vehicle> {
+  return fleetService.updateVehicle(id, patch);
+}
+
+export async function getMaintenanceOrders(): Promise<MaintenanceOrder[]> {
+  return fleetService.getMaintenanceOrders();
+}
+
+export async function createCmmsWorkOrder(data: Parameters<typeof fleetService.createCmmsWorkOrder>[0]): Promise<MaintenanceOrder> {
   return fleetService.createCmmsWorkOrder(data);
 }
-export function resolveMaintenanceOrder(orderId: string, finalCost: number) {
-  return fleetService.resolveMaintenanceOrder(orderId, finalCost);
+
+export async function completeMaintenance(orderId: string, finalCost: number): Promise<MaintenanceOrder> {
+  return fleetService.completeMaintenance(orderId, finalCost);
 }
-export function submitPreTripChecklist(driverId: string, vehicleId: string, data: any) {
+
+export async function submitPreTripChecklist(
+  driverId: string,
+  vehicleId: string,
+  data: { tiresOk: boolean; brakesOk: boolean; lightsOk: boolean; fluidsOk: boolean; documentsOk: boolean; notes?: string }
+) {
   return fleetService.submitPreTripChecklist(driverId, vehicleId, data);
 }
-export function getTires() { return fleetService.getTires(); }
-export function getFuelRecords() { return fleetService.getFuelRecords(); }
-export function addFuelRecord(data: Parameters<typeof fleetService.addFuelRecord>[0]) {
-  return fleetService.addFuelRecord(data);
+
+export async function getTires(): Promise<TireRecord[]> {
+  return fleetService.getTires();
 }
 
-export async function getFleetStats(): Promise<FleetStats> {
-  const vehicles = await getVehicles();
-  const byType: Record<string, number> = {};
-  let available = 0, inMaintenance = 0, onRoute = 0, totalOdometerKm = 0;
+export async function getFuelRecords() {
+  return fleetService.getFuelRecords();
+}
 
-  for (const v of vehicles) {
-    byType[v.type] = (byType[v.type] || 0) + 1;
-    if (v.status === 'disponivel') available++;
-    else if (v.status === 'manutencao') inMaintenance++;
-    else if (v.status === 'em_rota') onRoute++;
-    totalOdometerKm += v.currentOdometerKm || 0;
-  }
-
-  return { total: vehicles.length, available, inMaintenance, onRoute, byType, totalOdometerKm };
+export async function addFuelRecord(data: Parameters<typeof fleetService.addFuelRecord>[0]) {
+  return fleetService.addFuelRecord(data);
 }

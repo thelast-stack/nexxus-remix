@@ -5,128 +5,110 @@
  *   "Duplicação de Pessoal e Motoristas (drivers vs employees)"
  *
  * O UnifiedPerson funde os campos do Driver legado (driverService.ts,
- * colecção 'drivers') e do Employee legado (employeeService.ts,
- * colecção 'employees') numa única entidade com campo `roles`.
+ * colecção 'drivers') e do Employee legado (employeeService.ts, colecção
+ * 'employees') numa única entidade com campo `role` discriminador.
  */
 
-export type PersonRole = 'driver' | 'mechanic' | 'dispatcher' | 'warehouse_operator' | 'commercial_agent' | 'manager' | 'director' | 'other';
+export type PersonRole = 'driver' | 'employee' | 'both';
+export type PersonStatus = 'disponivel' | 'em_rota' | 'bloqueado_horas' | 'ferias' | 'inativo' | 'manutencao';
 
-export type PersonStatus = 'ativo' | 'inativo' | 'ferias' | 'licenca' | 'bloqueado';
+export interface DriverSpecifics {
+  licenseNumber: string;
+  tachographCardNumber: string;
+  cardExpiryDate: string;
+  camExpiryDate: string;
+  assignedVehicleId?: string;
+  drivingHoursToday: number;
+  drivingHoursWeekly: number;
+  restTimeHoursToday: number;
+  safetyScore: number;
+}
 
-export type DriverStatus = 'disponivel' | 'em_rota' | 'descanso' | 'bloqueado_horas' | 'inativo';
+export interface EmployeeSpecifics {
+  roleKey: string;
+  hasSystemAccess: boolean;
+  medicalExamExpiryDate?: string;
+  department?: string;
+  position?: string;
+}
 
-/**
- * Pessoa unificada — fonte única de verdade para RH + Motoristas.
- *
- * Campos marcados "(Driver)" vêm do Driver legado.
- * Campos marcados "(Employee)" vêm do Employee legado.
- * Campos marcados "(novo)" são adicionados pela unificação.
- */
 export interface UnifiedPerson {
   id: string;
-
-  // ========== Identificação ==========
-  employeeNumber?: string;        // (Employee) ex: MOT-001
+  employeeNumber: string;
   name: string;
-  taxId?: string;                 // NIF Angola
-  email?: string;
-  phone?: string;
-  avatarInitials?: string;
 
-  // ========== Papéis ==========
-  /** Papéis que esta pessoa desempenha (pode ter múltiplos). */
-  roles: PersonRole[];
-  /** Papel principal (para UI). */
-  primaryRole: PersonRole;
-  /** Título human-readable do papel principal. */
-  roleTitle?: string;
-  department?: string;
+  /** Papel discriminador. */
+  role: PersonRole;
+  /** Estado operacional. */
   status: PersonStatus;
 
-  // ========== Dados de RH (Employee) ==========
-  contractType?: string;          // INDETERMINADO | DETERMINADO | ESTAGIO
-  hireDate?: string;
-  baseSalaryAoa?: number;         // (renomeado de baseSalaryEur — B.2)
+  // Contacto e financeiro
+  email?: string;
+  phone?: string;
   iban?: string;
   bankName?: string;
-  bankAccountType?: string;
-  hasSystemAccess?: boolean;
-  medicalExamExpiryDate?: string;
+  baseSalary: number;
+  currency: 'AOA' | 'EUR' | 'USD';
 
-  // ========== Dados de Motorista (Driver) ==========
-  licenseNumber?: string;
-  licenseExpiryDate?: string;
-  tachographCardNumber?: string;
-  cardExpiryDate?: string;
-  camExpiryDate?: string;         // Certificado de Aptidão Médica
-  assignedVehicleId?: string;
-  driverStatus?: DriverStatus;
-  drivingHoursToday?: number;
-  drivingHoursWeekly?: number;
-  restTimeHoursToday?: number;
-  safetyScore?: number;
+  // Específico de motorista (presente se role === 'driver' | 'both')
+  driver?: DriverSpecifics;
 
-  // ========== Competências e formação ==========
-  skills?: string[];
-  certifications?: Array<{
-    name: string;
-    issuedAt?: string;
-    expiresAt?: string;
-    issuer?: string;
-  }>;
+  // Específico de empregado (presente se role === 'employee' | 'both')
+  employee?: EmployeeSpecifics;
 
-  // ========== Migração (novo) ==========
+  // Metadados
+  createdAt: string;
+  updatedAt?: string;
+
+  // Migração
   sourceCollection?: 'drivers' | 'employees' | 'unified';
-  /** ID original na colecção legada (se diferente do id unificado). */
-  legacyDriverId?: string;
-  legacyEmployeeId?: string;
   migratedAt?: string;
 }
 
 /**
  * Converte um Driver legado em UnifiedPerson.
  */
-export function fromLegacyDriver(drv: {
+export function fromLegacyDriver(d: {
   id: string;
   employeeId?: string;
   employeeNumber?: string;
   name: string;
-  licenseNumber?: string;
-  tachographCardNumber?: string;
-  cardExpiryDate?: string;
+  licenseNumber: string;
+  tachographCardNumber: string;
+  cardExpiryDate: string;
   camExpiryDate?: string;
   iban?: string;
   bankName?: string;
   baseSalaryEur?: number;
-  status?: string;
-  drivingHoursToday?: number;
-  drivingHoursWeekly?: number;
-  restTimeHoursToday?: number;
-  safetyScore?: number;
+  status: string;
+  drivingHoursToday: number;
+  drivingHoursWeekly: number;
+  restTimeHoursToday: number;
+  safetyScore: number;
   assignedVehicleId?: string;
 }): UnifiedPerson {
   return {
-    id: drv.id,
-    employeeNumber: drv.employeeNumber,
-    name: drv.name,
-    roles: ['driver'],
-    primaryRole: 'driver',
-    roleTitle: 'Motorista',
-    status: drv.status === 'disponivel' ? 'ativo' : 'ativo',
-    licenseNumber: drv.licenseNumber,
-    tachographCardNumber: drv.tachographCardNumber,
-    cardExpiryDate: drv.cardExpiryDate,
-    camExpiryDate: drv.camExpiryDate,
-    iban: drv.iban,
-    bankName: drv.bankName,
-    baseSalaryAoa: drv.baseSalaryEur, // B.2: rename EUR → AOA
-    driverStatus: drv.status as DriverStatus,
-    drivingHoursToday: drv.drivingHoursToday,
-    drivingHoursWeekly: drv.drivingHoursWeekly,
-    restTimeHoursToday: drv.restTimeHoursToday,
-    safetyScore: drv.safetyScore,
-    assignedVehicleId: drv.assignedVehicleId,
-    legacyEmployeeId: drv.employeeId,
+    id: d.id,
+    employeeNumber: d.employeeNumber || d.id,
+    name: d.name,
+    role: 'driver',
+    status: d.status as PersonStatus,
+    iban: d.iban,
+    bankName: d.bankName,
+    baseSalary: d.baseSalaryEur || 0,
+    currency: 'AOA',
+    driver: {
+      licenseNumber: d.licenseNumber,
+      tachographCardNumber: d.tachographCardNumber,
+      cardExpiryDate: d.cardExpiryDate,
+      camExpiryDate: d.camExpiryDate || '',
+      assignedVehicleId: d.assignedVehicleId,
+      drivingHoursToday: d.drivingHoursToday,
+      drivingHoursWeekly: d.drivingHoursWeekly,
+      restTimeHoursToday: d.restTimeHoursToday,
+      safetyScore: d.safetyScore,
+    },
+    createdAt: new Date().toISOString(),
     sourceCollection: 'drivers',
   };
 }
@@ -134,24 +116,18 @@ export function fromLegacyDriver(drv: {
 /**
  * Converte um Employee legado em UnifiedPerson.
  */
-export function fromLegacyEmployee(emp: {
+export function fromLegacyEmployee(e: {
   id: string;
   employeeNumber?: string;
   name: string;
-  taxId?: string;
-  email?: string;
-  phone?: string;
-  roleKey?: string;
-  roleTitle?: string;
-  department?: string;
-  baseSalary?: number;
   iban?: string;
   bankName?: string;
-  contractType?: string;
-  hireDate?: string;
-  hasSystemAccess?: boolean;
+  baseSalary?: number;
+  email?: string;
+  phone?: string;
   medicalExamExpiryDate?: string;
-  status?: string;
+  roleKey?: string;
+  hasSystemAccess?: boolean;
   driverDetails?: {
     licenseNumber?: string;
     tachographCardNumber?: string;
@@ -159,35 +135,36 @@ export function fromLegacyEmployee(emp: {
     assignedVehicleId?: string;
   };
 }): UnifiedPerson {
-  const isDriver = emp.roleKey === 'motorista' || !!emp.driverDetails;
-  const roles: PersonRole[] = isDriver ? ['driver'] : ['other'];
-  if (emp.roleKey === 'mecanico') roles.push('mechanic');
-  if (emp.roleKey === 'despachante') roles.push('dispatcher');
-  if (emp.roleKey === 'comercial') roles.push('commercial_agent');
-
+  const isDriver = e.roleKey === 'motorista' || !!e.driverDetails;
   return {
-    id: emp.id,
-    employeeNumber: emp.employeeNumber,
-    name: emp.name,
-    taxId: emp.taxId,
-    email: emp.email,
-    phone: emp.phone,
-    roles: roles.length > 0 ? roles : ['other'],
-    primaryRole: roles[0] || 'other',
-    roleTitle: emp.roleTitle,
-    department: emp.department,
-    status: (emp.status as PersonStatus) || 'ativo',
-    baseSalaryAoa: emp.baseSalary, // B.2: já em AOA, rename field
-    iban: emp.iban,
-    bankName: emp.bankName,
-    contractType: emp.contractType,
-    hireDate: emp.hireDate,
-    hasSystemAccess: emp.hasSystemAccess,
-    medicalExamExpiryDate: emp.medicalExamExpiryDate,
-    licenseNumber: emp.driverDetails?.licenseNumber,
-    tachographCardNumber: emp.driverDetails?.tachographCardNumber,
-    camExpiryDate: emp.driverDetails?.camExpiryDate,
-    assignedVehicleId: emp.driverDetails?.assignedVehicleId,
+    id: e.id,
+    employeeNumber: e.employeeNumber || e.id,
+    name: e.name,
+    role: isDriver ? 'both' : 'employee',
+    status: 'disponivel',
+    email: e.email,
+    phone: e.phone,
+    iban: e.iban,
+    bankName: e.bankName,
+    baseSalary: e.baseSalary || 0,
+    currency: 'AOA',
+    driver: isDriver && e.driverDetails ? {
+      licenseNumber: e.driverDetails.licenseNumber || '',
+      tachographCardNumber: e.driverDetails.tachographCardNumber || '',
+      cardExpiryDate: '',
+      camExpiryDate: e.driverDetails.camExpiryDate || '',
+      assignedVehicleId: e.driverDetails.assignedVehicleId,
+      drivingHoursToday: 0,
+      drivingHoursWeekly: 0,
+      restTimeHoursToday: 11,
+      safetyScore: 100,
+    } : undefined,
+    employee: {
+      roleKey: e.roleKey || 'employee',
+      hasSystemAccess: e.hasSystemAccess ?? false,
+      medicalExamExpiryDate: e.medicalExamExpiryDate,
+    },
+    createdAt: new Date().toISOString(),
     sourceCollection: 'employees',
   };
 }

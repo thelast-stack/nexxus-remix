@@ -1,42 +1,37 @@
 /**
- * PROC — Express router para Procurement.
+ * PROC — Express router para procurement.
+ *
+ * Durante a Fase 1, os endpoints reais de procurement continuam no
+ * wmsProcurementRouter (montado em /api/wms/procurement).
+ * Este router fornece endpoints de alto nível que serão activados
+ * quando o procurement for completamente extraído na Fase 2.
  */
+
 import { Router } from 'express';
 import { requireAuth, requirePermission } from '../auth/middleware';
-import { auditMiddleware } from '../audit/middleware';
-import * as procService from './service';
-import type { DomainCode } from '../auth/permissions';
+import { procurementService } from './service';
 
 export const procurementRouter = Router();
 procurementRouter.use(requireAuth);
-const DOMAIN: DomainCode = 'PROC';
 
-procurementRouter.get('/suppliers', requirePermission(DOMAIN, 'read'), (req, res) => {
-  res.json({ success: true, count: 0, suppliers: procService.getAllSuppliers() });
+const DOMAIN = 'PROC' as const;
+
+procurementRouter.get('/suppliers', requirePermission(DOMAIN, 'read'), async (req, res) => {
+  try {
+    const suppliers = await procurementService.getSuppliers();
+    res.json({ success: true, count: suppliers.length, suppliers });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-procurementRouter.get('/suppliers/:id', requirePermission(DOMAIN, 'read'), (req, res) => {
-  const s = procService.getSupplierById(req.params['id']);
-  if (!s) return res.status(404).json({ error: 'Fornecedor não encontrado' });
-  res.json({ success: true, supplier: s });
-});
-
-procurementRouter.post('/suppliers', requirePermission(DOMAIN, 'create'), auditMiddleware(DOMAIN, 'suppliers', 'create'), (req, res) => {
-  const s = procService.createSupplier(req.body);
-  res.json({ success: true, supplier: s });
-});
-
-procurementRouter.get('/orders', requirePermission(DOMAIN, 'read'), (req, res) => {
-  res.json({ success: true, count: 0, orders: procService.getAllPurchaseOrders() });
-});
-
-procurementRouter.post('/orders', requirePermission(DOMAIN, 'create'), auditMiddleware(DOMAIN, 'purchase_orders', 'create'), (req, res) => {
-  const po = procService.createPurchaseOrder(req.body);
-  res.json({ success: true, order: po });
-});
-
-procurementRouter.get('/stats', requirePermission(DOMAIN, 'read'), (req, res) => {
-  res.json({ success: true, stats: procService.getProcStats() });
+procurementRouter.get('/purchase-orders', requirePermission(DOMAIN, 'read'), async (req, res) => {
+  try {
+    const orders = await procurementService.getPurchaseOrders();
+    res.json({ success: true, count: orders.length, orders });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 export default procurementRouter;

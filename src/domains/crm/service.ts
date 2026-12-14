@@ -1,75 +1,42 @@
 /**
- * CRM — Serviço de clientes (facade).
- * Delega para clientService legado durante a transição.
+ * CRM — Serviço de clientes.
+ *
+ * Migra clientService.ts para o domínio CRM.
+ * Fonte: Firestore 'clients' (mantida).
  */
-import { clientService, type ClientCustomer } from '../../services/clientService';
-import type { ClientQuery, ClientStats } from './types';
 
-export function getAllClients(): ClientCustomer[] {
+import { clientService, type ClientCustomer } from '../../services/clientService';
+
+export { type ClientCustomer } from '../../services/clientService';
+
+export async function getAllClients(): Promise<ClientCustomer[]> {
   return clientService.getAll();
 }
 
-export function getClientById(id: string): ClientCustomer | undefined {
+export async function getClientById(id: string): Promise<ClientCustomer | undefined> {
   return clientService.getById(id);
 }
 
-export function getClientByTaxId(taxId: string): ClientCustomer | undefined {
+export async function getClientByTaxId(taxId: string): Promise<ClientCustomer | undefined> {
   return clientService.getByTaxId(taxId);
 }
 
-export function queryClients(query: ClientQuery): ClientCustomer[] {
-  let clients = clientService.getAll();
-  if (query.segment) clients = clients.filter((c) => c.segment === query.segment);
-  if (query.status) clients = clients.filter((c) => c.status === query.status);
-  if (query.province) clients = clients.filter((c) => c.province === query.province);
-  if (query.search) {
-    const q = query.search.toLowerCase();
-    clients = clients.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.tradeName?.toLowerCase().includes(q) ||
-        c.taxId.includes(q) ||
-        c.code.toLowerCase().includes(q)
-    );
-  }
-  return clients;
-}
-
-export function getClientStats(): ClientStats {
-  const clients = clientService.getAll();
-  const bySegment: Record<string, number> = {};
-  let active = 0;
-  let blocked = 0;
-  let totalCreditLimitAoa = 0;
-
-  for (const c of clients) {
-    bySegment[c.segment] = (bySegment[c.segment] || 0) + 1;
-    if (c.status === 'ativo') active++;
-    if (c.status === 'bloqueado') blocked++;
-    totalCreditLimitAoa += c.creditLimitAoa;
-  }
-
-  return {
-    total: clients.length,
-    active,
-    blocked,
-    bySegment,
-    totalCreditLimitAoa,
-  };
-}
-
-export function createClient(params: Parameters<typeof clientService.createClient>[0]) {
+export async function createClient(params: Parameters<typeof clientService.createClient>[0]): Promise<ClientCustomer> {
   return clientService.createClient(params);
 }
 
-export function updateClient(id: string, data: Partial<ClientCustomer>) {
+export async function updateClient(id: string, data: Partial<Omit<ClientCustomer, 'id' | 'createdAt'>>): Promise<ClientCustomer> {
   return clientService.updateClient(id, data);
 }
 
-export function deleteClient(id: string) {
+export async function deleteClient(id: string): Promise<boolean> {
   return clientService.deleteClient(id);
 }
 
-export function toggleClientStatus(id: string) {
+export async function toggleClientStatus(id: string): Promise<ClientCustomer> {
   return clientService.toggleStatus(id);
+}
+
+export function suggestNextClientCode(): string {
+  return clientService.suggestNextCode();
 }
