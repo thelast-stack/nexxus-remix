@@ -1,34 +1,33 @@
-/**
- * INS — Schema Drizzle para Seguros.
- */
-import { pgTable, uuid, varchar, text, numeric, timestamp, jsonb, index } from 'drizzle-orm/pg-core';
+/** INS — Seguros (NOVO). Schema Drizzle. */
+import { pgTable, uuid, varchar, text, timestamp, numeric, jsonb, boolean, index } from 'drizzle-orm/pg-core';
 
-export const insurancePolicies = pgTable('insurance_policies', {
+export const insurancePolicies = pgTable('ins_policies', {
   id: uuid('id').primaryKey().defaultRandom(),
   policyNumber: varchar('policy_number', { length: 64 }).notNull(),
   insurer: varchar('insurer', { length: 256 }).notNull(),
-  policyType: varchar('policy_type', { length: 64 }).notNull(), // frota|carga|responsabilidade|trabalho
-  startDate: varchar('start_date', { length: 16 }).notNull(),
-  endDate: varchar('end_date', { length: 16 }).notNull(),
+  type: varchar('type', { length: 64 }).notNull(),
+  insuredAssetType: varchar('insured_asset_type', { length: 64 }),
+  insuredAssetRef: varchar('insured_asset_ref', { length: 128 }),
+  coverage: jsonb('coverage'),
   premiumAoa: numeric('premium_aoa', { precision: 14, scale: 2 }),
-  coverageAoa: numeric('coverage_aoa', { precision: 14, scale: 2 }),
-  deductibleAoa: numeric('deductible_aoa', { precision: 14, scale: 2 }),
-  coveredAssetIds: jsonb('covered_asset_ids'),
+  deductible: numeric('deductible', { precision: 14, scale: 2 }),
+  startDate: varchar('start_date', { length: 16 }),
+  endDate: varchar('end_date', { length: 16 }),
   status: varchar('status', { length: 32 }).notNull().default('ativo'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-}, (t) => ({ numberIdx: index('policies_number_idx').on(t.policyNumber), statusIdx: index('policies_status_idx').on(t.status) }));
+}, (t) => ({ numIdx: index('ins_policies_number_idx').on(t.policyNumber), statusIdx: index('ins_policies_status_idx').on(t.status) }));
 
-export const insuranceClaims = pgTable('insurance_claims', {
+export const insuranceClaims = pgTable('ins_claims', {
   id: uuid('id').primaryKey().defaultRandom(),
   claimNumber: varchar('claim_number', { length: 64 }).notNull(),
-  policyId: uuid('policy_id'),
-  incidentDate: varchar('incident_date', { length: 16 }).notNull(),
+  policyId: uuid('policy_id').notNull(),
+  date: varchar('date', { length: 16 }).notNull(),
   description: text('description').notNull(),
-  claimedAmountAoa: numeric('claimed_amount_aoa', { precision: 14, scale: 2 }),
-  approvedAmountAoa: numeric('approved_amount_aoa', { precision: 14, scale: 2 }),
+  amountClaimed: numeric('amount_claimed', { precision: 14, scale: 2 }),
+  amountApproved: numeric('amount_approved', { precision: 14, scale: 2 }),
   status: varchar('status', { length: 32 }).notNull().default('aberto'),
+  incidentRef: varchar('incident_ref', { length: 128 }),
   evidence: jsonb('evidence'),
-  assessmentReport: text('assessment_report'),
   resolvedAt: timestamp('resolved_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-}, (t) => ({ statusIdx: index('claims_status_idx').on(t.status), policyIdx: index('claims_policy_idx').on(t.policyId) }));
+});
