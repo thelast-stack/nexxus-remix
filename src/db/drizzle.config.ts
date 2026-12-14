@@ -14,7 +14,19 @@ if (!user) throw new Error('SQL_ADMIN_USER must be set in environment variables.
 if (!password) throw new Error('SQL_ADMIN_PASSWORD must be set in environment variables.');
 
 export default defineConfig({
-  schema: './src/db/schema.ts',
+  // Mapa Mestre v2.4 — inclui todos os schemas de domínio + transversal + DW
+  schema: [
+    './src/db/schema.ts',                    // WMS (legado, padrão de referência)
+    './src/shared/audit/schema.ts',          // audit_logs
+    './src/shared/workflow/schema.ts',       // workflow_process_instances
+    './src/domains/fms/schema.ts',           // invoices (unificado)
+    './src/domains/qms/schema.ts',           // qms_policies, qms_non_conformities, qms_audits
+    './src/domains/eam/schema.ts',           // eam_assets, eam_asset_movements
+    './src/domains/projects/schema.ts',      // projects, project_tasks, project_milestones
+    './src/domains/ins/schema.ts',           // ins_policies, ins_claims
+    './src/domains/legal/schema.ts',         // legal_contracts, legal_licenses, legal_litigation
+    './src/platform/dw/schema.ts',           // Data Warehouse (dim + fact)
+  ],
   out: './drizzle',
   dialect: 'postgresql',
   schemaFilter: ['public'],
